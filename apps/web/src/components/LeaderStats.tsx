@@ -51,10 +51,16 @@ const SCOPE_LABEL: Record<LeaderRow['scopeKind'], string> = {
   congregacion: 'Toda la congregación', equipo: 'Su(s) equipo(s)', rebaño: 'Rebaño asignado', pendiente: 'Sin asignar', predicador: 'Predicación',
 }
 
-function Stat({ label, value, color, sub, strong }: { label: string; value: string; color?: string; sub?: string; strong?: boolean }) {
+// Cada métrica declara a QUIÉN mide: el líder (verde, = su propio compromiso) o
+// su gente a cargo (dorado, = el grupo). El color ata la tarjeta a su línea en el
+// histórico y evita leer "líder vs. equipo" donde no lo hay.
+const SUBJECT = { leader: { t: 'El líder', c: '#5CA27B' }, group: { t: 'Su gente', c: '#B9A36B' } } as const
+function Stat({ subject, label, value, color, sub, strong }: { subject: keyof typeof SUBJECT; label: string; value: string; color?: string; sub?: string; strong?: boolean }) {
+  const s = SUBJECT[subject]
   return (
     <div className={`rounded-xl px-3 py-2.5 ${strong ? 'bg-sage-light/60 ring-1 ring-sage/30' : 'bg-cream/70'}`}>
-      <p className="text-[0.7rem] leading-tight text-graysage">{label}</p>
+      <p className="text-[0.6rem] font-semibold uppercase tracking-wide" style={{ color: s.c }}>{s.t}</p>
+      <p className="text-[0.72rem] font-medium leading-tight text-charcoal">{label}</p>
       <p className="mt-0.5 font-serif text-xl font-semibold tabular-nums" style={{ color: color ?? '#2d2d2d' }}>{value}</p>
       {sub && <p className="text-[0.65rem] leading-tight text-graysage/70">{sub}</p>}
     </div>
@@ -70,7 +76,7 @@ function DetailTrend({ points }: { points: { label: string; asignada: number | n
         <CartesianGrid strokeOpacity={0.06} vertical={false} />
         <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} minTickGap={14} />
         <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={34} domain={[0, 100]} unit="%" />
-        <Tooltip formatter={(v, n) => [v == null ? '—' : `${v}%`, n === 'asignada' ? 'Cuando le toca' : 'Su área']} />
+        <Tooltip formatter={(v, n) => [v == null ? '—' : `${v}%`, n === 'asignada' ? 'El líder · cuando le toca' : 'Su gente · participación']} />
         <Line type="monotone" dataKey="asignada" stroke="#5CA27B" strokeWidth={2.5} dot={{ r: 3 }} connectNulls name="asignada" />
         <Line type="monotone" dataKey="area" stroke="#B9A36B" strokeWidth={2.5} strokeDasharray="4 3" dot={{ r: 3 }} connectNulls name="area" />
       </LineChart>
@@ -128,21 +134,22 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
       </div>
 
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        <Stat label="A cargo" value={row.scopeN != null ? String(row.scopeN) : '—'} sub={row.scopeN != null && churchTotal ? `${Math.round((row.scopeN / churchTotal) * 100)}% de la iglesia` : row.scopeKind === 'pendiente' ? 'sin asignar' : 'no aplica'} />
-        <Stat label="Actividades/sem" value={row.acts ? String(row.acts) : '·'} sub={row.ownN ? `${row.ownN} servicios en rango` : 'sin servicios aún'} />
-        <Stat label="Asist. propia" value={row.propia == null ? '·' : `${row.propia}%`} color={sev(row.propia)} sub="periodos con asistencia" />
-        <Stat label="¿Aparece cuando le toca?" value={row.asignada == null ? '·' : `${row.asignada}%`} color={sev(row.asignada)} sub="en lo que lidera/sirve" strong />
-        <Stat label="Desemp. del área" value={row.area == null ? '·' : `${row.area}%`} color={sev(row.area)} sub="participación de su gente" />
+        <Stat subject="leader" label="Asistencia general" value={row.propia == null ? '·' : `${row.propia}%`} color={sev(row.propia)} sub="viene a la iglesia" />
+        <Stat subject="leader" label="Cuando le toca" value={row.asignada == null ? '·' : `${row.asignada}%`} color={sev(row.asignada)} sub="en los servicios que dirige/sirve" strong />
+        <Stat subject="leader" label="Actividades que dirige" value={row.acts ? String(row.acts) : '·'} sub={row.ownN ? `${row.ownN} servicios en el rango` : 'sin servicios aún'} />
+        <Stat subject="group" label="Personas a cargo" value={row.scopeN != null ? String(row.scopeN) : '—'} sub={row.scopeN != null && churchTotal ? `${Math.round((row.scopeN / churchTotal) * 100)}% de la iglesia` : row.scopeKind === 'pendiente' ? 'sin asignar' : 'no aplica'} />
+        <Stat subject="group" label="Participación del grupo" value={row.area == null ? '·' : `${row.area}%`} color={sev(row.area)} sub="de su gente, cada semana" />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-5">
         <div className="lg:col-span-3">
-          <div className="mb-1 flex items-center gap-3 text-[0.7rem] text-graysage">
+          <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.7rem] text-graysage">
             <span className="font-medium">Histórico por {range.unit === 'sem' ? 'semana' : range.unit === 'mes' ? 'mes' : 'año'}</span>
-            <span className="flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-full" style={{ backgroundColor: '#5CA27B' }} />cuando le toca</span>
-            <span className="flex items-center gap-1"><span className="inline-block h-0 w-3 border-t-2 border-dashed" style={{ borderColor: '#B9A36B' }} />su área</span>
+            <span className="flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-full" style={{ backgroundColor: '#5CA27B' }} /><b style={{ color: '#5CA27B' }}>El líder</b> · cuando le toca</span>
+            <span className="flex items-center gap-1"><span className="inline-block h-0 w-3 border-t-2 border-dashed" style={{ borderColor: '#B9A36B' }} /><b style={{ color: '#B9A36B' }}>Su gente</b> · participación</span>
           </div>
           <DetailTrend points={hist} />
+          <p className="mt-1 text-[0.65rem] leading-snug text-graysage/70">Son dos medidas distintas, no una comparación: el verde es la asistencia <b>del líder</b> en los servicios que dirige; el dorado es la participación <b>de su gente</b> en la semana. No se miden sobre los mismos servicios.</p>
         </div>
         <div className="lg:col-span-2">
           <p className="mb-2 text-[0.7rem] font-medium text-graysage">Actividades a su cargo</p>
