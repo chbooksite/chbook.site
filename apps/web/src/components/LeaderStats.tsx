@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { supabase, fetchAll } from '../lib/supabase'
-import { readAssignees, readAudience, audienceIsEmpty } from '../lib/activity'
-import { flockMemberIds, type Flock, type FlockMember } from '../lib/flock'
+import { readAssignees, readAudience } from '../lib/activity'
+import { leaderScopes, unionScopes, hasChurchFlock, type Flock, type FlockMember, type LeaderScope } from '../lib/flock'
 import { readAgeRanges, type AgeRangeDef } from '../lib/member'
 import Insight from './Insight'
 import RangeControl, { DEFAULT_RANGE, bucketKey, bucketLabel, cutoff, type Range } from './RangeControl'
@@ -42,6 +42,7 @@ interface Data {
 interface LeaderRow {
   id: string; name: string; label: string; badges: string[]; tier: number
   scope: Set<string> | null; scopeKind: 'congregacion' | 'equipo' | 'pendiente' | 'predicador' | 'rebaño'
+  scopes: LeaderScope[]
   scheduleIds: Set<string>; predScheduleIds: Set<string>; isPred: boolean
 }
 type SortKey = 'tier' | 'scopeN' | 'acts' | 'propia' | 'asignada' | 'area'
@@ -120,6 +121,22 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
       .sort((a, b) => b.total - a.total || b.present - a.present)
   }, [raw, range, row])
 
+  // Desglose cuando la cabeza tiene VARIOS alcances (varios equipos, o equipo +
+  // ovejas de iglesia): el desempeño del área de cada uno, por separado.
+  const segs = useMemo(() => {
+    if (row.scopes.length < 2) return []
+    const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
+    const areaOf = (ids: Set<string>) => {
+      if (!ids.size) return null
+      const byP = new Map<string, Set<string>>()
+      for (const s of rng) { const pres = raw.attBySvc.get(s.id); if (!pres) continue; const k = bucketKey(s.at, range.unit); const set = byP.get(k) ?? new Set<string>(); for (const m of ids) if (pres.has(m)) set.add(m); byP.set(k, set) }
+      if (!byP.size) return null
+      let sum = 0; for (const set of byP.values()) sum += set.size / ids.size
+      return Math.round((sum / byP.size) * 100)
+    }
+    return row.scopes.map((s) => ({ kind: s.kind, label: s.kind === 'equipo' ? (raw.teamName.get(s.teamId!) ?? 'Equipo') : 'Ovejas de iglesia', n: s.ids.size, area: areaOf(s.ids) }))
+  }, [raw, range, row])
+
   return (
     <div className="rounded-2xl bg-white p-4 ring-1 ring-sage/25">
       <div className="flex items-start justify-between gap-3">
@@ -127,7 +144,7 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
           <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: entityColor(row.id) }} />
           <div>
             <p className="font-serif text-base font-semibold text-charcoal">{row.name}</p>
-            <p className="text-xs text-graysage">{row.label} · {SCOPE_LABEL[row.scopeKind]}</p>
+            <p className="text-xs text-graysage">{row.label} · {row.scopes.length > 1 ? 'Varios alcances' : SCOPE_LABEL[row.scopeKind]}</p>
           </div>
         </div>
         <span className="rounded-full bg-cream px-2.5 py-1 text-[0.7rem] text-graysage">Detalle individual</span>
@@ -171,6 +188,23 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
           )}
         </div>
       </div>
+
+      {segs.length > 0 && (
+        <div className="mt-4 border-t border-black/5 pt-3">
+          <p className="mb-2 text-[0.7rem] font-medium text-graysage">Desglose por alcance <span className="text-graysage/60">· se evalúan por separado</span></p>
+          <div className="space-y-1.5">
+            {segs.map((s, i) => (
+              <div key={i} className="flex items-center gap-2 text-xs">
+                <span className={`rounded-full px-2 py-0.5 font-medium ${s.kind === 'equipo' ? 'bg-clay/10 text-clay' : 'bg-sage-light text-sage-dark'}`}>{s.kind === 'equipo' ? 'Equipo' : 'Iglesia'}</span>
+                <span className="flex-1 truncate text-charcoal" title={s.label}>{s.label}</span>
+                <span className="w-16 shrink-0 text-right tabular-nums text-graysage">{s.n} a cargo</span>
+                <span className="w-10 shrink-0 text-right font-semibold tabular-nums" style={{ color: sev(s.area) }}>{s.area == null ? '·' : `${s.area}%`}</span>
+              </div>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[0.65rem] leading-snug text-graysage/70">El % es el desempeño del área de cada alcance (participación semanal de esa gente). Arriba, "Participación del grupo" resume todos juntos.</p>
+        </div>
+      )}
     </div>
   )
 }
@@ -280,24 +314,28 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
       const isPP = keys.has(PASTOR_P), isPA = keys.has(PASTOR_A), isL = keys.has(LIDER), isPred = keys.has(PRED)
       const led = raw.memberLedTeams.get(id) ?? []
       let tier = 4, label = 'Predicador'
-      let scope: Set<string> | null = null
-      let scopeKind: LeaderRow['scopeKind'] = 'predicador'
-      if (isPP) { tier = 0; label = 'Pastor principal'; scope = raw.activeIds; scopeKind = 'congregacion' }
-      else if (isPA) { tier = 1; label = 'Pastor afiliado'; scope = raw.activeIds; scopeKind = 'congregacion' }
+      if (isPP) { tier = 0; label = 'Pastor principal' }
+      else if (isPA) { tier = 1; label = 'Pastor afiliado' }
       else if (led.length) {
         tier = 2
         const names = led.map((t) => raw.teamName.get(t) ?? 'equipo')
         label = 'Líder de ' + (names.length <= 2 ? names.join(' y ') : `${names[0]}, ${names[1]} +${names.length - 2}`)
-        const s = new Set<string>(); for (const t of led) for (const m of raw.teamMembers.get(t) ?? []) s.add(m)
-        scope = s; scopeKind = 'equipo'
-      } else if (isL) { tier = 3; label = 'Líder'; scopeKind = 'pendiente' }
+      } else if (isL) { tier = 3; label = 'Líder' }
 
-      // Rebaño explícito (ovejas asignadas) tiene prioridad sobre el alcance por defecto.
-      const fl = raw.flockByLeader.get(id)
-      if (fl && (fl.audience.all || !audienceIsEmpty(fl.audience) || fl.manual.length)) {
-        scope = flockMemberIds(id, fl, raw.universe, raw.ranges)
-        if (scopeKind === 'pendiente' || scopeKind === 'predicador') scopeKind = 'rebaño'
-      }
+      // Alcances SEGMENTADOS: un alcance por equipo que lidera (automático) + el de
+      // iglesia (rebaño/pastor). Se evalúan por separado en el detalle; el total "a
+      // cargo" y el desempeño del área de la tabla usan la unión.
+      const isChurchLeader = isPP || isPA || isL
+      const scopes = leaderScopes(id, {
+        ledTeamIds: led, teamMembers: raw.teamMembers, isChurchLeader, isPastor: isPP || isPA,
+        activeIds: raw.activeIds, flock: raw.flockByLeader.get(id), universe: raw.universe, ranges: raw.ranges,
+      })
+      const scope = scopes.length ? unionScopes(scopes) : null
+      const hasFlock = hasChurchFlock(raw.flockByLeader.get(id))
+      let scopeKind: LeaderRow['scopeKind']
+      if (!scopes.length) scopeKind = isL ? 'pendiente' : 'predicador'
+      else if (scopes.length > 1) scopeKind = 'rebaño'
+      else scopeKind = scopes[0].kind === 'equipo' ? 'equipo' : hasFlock ? 'rebaño' : 'congregacion'
 
       const scheduleIds = new Set<string>()
       for (const [sid, resp] of raw.scheduleResponsible) if (resp.has(id)) scheduleIds.add(sid)
@@ -308,7 +346,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
       const badges: string[] = []
       if (isPred && tier !== 4) badges.push('Predica')
       if (keys.has(ADMIN)) badges.push('Admin')
-      out.push({ id, name: raw.memberName.get(id) ?? 'Responsable', label, badges, tier, scope, scopeKind, scheduleIds, predScheduleIds, isPred })
+      out.push({ id, name: raw.memberName.get(id) ?? 'Responsable', label, badges, tier, scope, scopeKind, scopes, scheduleIds, predScheduleIds, isPred })
     }
     return out
   }, [raw])
