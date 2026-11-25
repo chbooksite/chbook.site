@@ -19,6 +19,7 @@ import { entityColor } from '../lib/mapColors'
 
 const PASTOR_P = 'pastor_principal', PASTOR_A = 'pastor_afiliado', LIDER = 'lider', PRED = 'predicador', ADMIN = 'administrador'
 const sev = (v: number | null) => (v == null ? '#B9BBB6' : v >= 75 ? '#5CA27B' : v >= 50 ? '#B9A36B' : '#C2919E')
+const word = (v: number | null) => (v == null ? '' : v >= 75 ? 'Constante' : v >= 50 ? 'Irregular' : 'A reforzar')
 const groupLabel = (tier: number) => (tier <= 1 ? 'Pastorado' : tier === 2 ? 'Líderes de equipo' : tier === 3 ? 'Líderes' : 'Predicadores')
 
 interface Svc { id: string; at: Date; scheduleId: string | null }
@@ -389,14 +390,14 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   const weakest = accountable.length ? accountable.reduce((a, b) => (b.asignada! < a.asignada! ? b : a)) : null
   const strongest = accountable.length ? accountable.reduce((a, b) => (b.asignada! > a.asignada! ? b : a)) : null
 
-  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['asignada', 'Cuando le toca'], ['area', 'Participación'], ['scopeN', 'A cargo'], ['acts', 'Actividades'], ['propia', 'Asistencia']]
+  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['asignada', '¿Aparece cuando le toca?'], ['scopeN', 'A cargo']]
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
         <div>
           <h3 className="font-serif text-lg font-semibold text-charcoal">Líderes</h3>
-          <p className="text-sm text-graysage">Cada persona con rol es una cabeza de la iglesia. Las columnas <b style={{ color: '#5CA27B' }}>verdes</b> miden su propio compromiso; las <b style={{ color: '#B9A36B' }}>doradas</b>, a su gente a cargo. Toca una fila para ver el detalle.</p>
+          <p className="text-sm text-graysage">Cada persona con rol es una cabeza de la iglesia. Lo esencial: <b>a cuánta gente cuida</b> y si <b>aparece cuando le toca</b>. Toca una fila para ver todo su detalle.</p>
         </div>
         <RangeControl value={range} onChange={setRange} size="sm" />
       </div>
@@ -423,19 +424,12 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
           </div>
 
           <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-black/5">
-            <table className="w-full min-w-[660px] text-sm">
+            <table className="w-full min-w-[460px] text-sm">
               <thead>
-                <tr className="text-[0.68rem] uppercase tracking-wide">
-                  <th rowSpan={2} className="sticky left-0 z-10 bg-white px-4 py-2 text-left align-bottom text-xs font-medium normal-case tracking-normal text-graysage">Responsable</th>
-                  <th colSpan={2} className="border-b-2 px-3 pt-2 pb-1 text-center font-semibold" style={{ color: '#B9A36B', borderColor: '#B9A36B55' }}>Su gente</th>
-                  <th colSpan={3} className="border-b-2 px-3 pt-2 pb-1 text-center font-semibold" style={{ color: '#5CA27B', borderColor: '#5CA27B55' }}>El líder</th>
-                </tr>
                 <tr className="border-b border-black/5 text-xs text-graysage">
-                  <th className="px-3 py-2 text-right font-medium" title="Personas que lidera (su alcance). Si lidera varios grupos, es la suma.">A cargo</th>
-                  <th className="px-3 py-2 text-right font-medium" title="Participación semanal de la gente a su cargo (desempeño del área).">Participación</th>
-                  <th className="px-3 py-2 text-right font-medium" title="Con qué frecuencia el propio líder asiste a la iglesia.">Asistencia</th>
-                  <th className="px-3 py-2 text-right font-medium" title="Si el líder aparece en los servicios que dirige o sirve: ¿aparece cuando le toca?">Cuando le toca</th>
-                  <th className="px-3 py-2 text-right font-medium" title="Actividades por semana de las que es responsable.">Actividades</th>
+                  <th className="sticky left-0 z-10 bg-white px-4 py-2.5 text-left font-medium">Responsable</th>
+                  <th className="px-3 py-2.5 text-right font-medium" title="Personas que lidera (su alcance). Si lidera varios grupos, es la suma.">A cargo</th>
+                  <th className="px-3 py-2.5 text-left font-medium" title="Con qué frecuencia aparece en los servicios que dirige o sirve.">¿Aparece cuando le toca?</th>
                 </tr>
               </thead>
               <tbody>
@@ -443,7 +437,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
                   const groupHdr = sortKey === 'tier' && (i === 0 || groupLabel(sorted[i - 1].tier) !== groupLabel(r.tier))
                   return (
                     <Fragment key={r.id}>
-                      {groupHdr && <tr><td colSpan={6} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
+                      {groupHdr && <tr><td colSpan={3} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
                       <tr onClick={() => pickLeader(r.id)} className={`cursor-pointer border-b border-black/5 last:border-0 ${selId === r.id ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
                         <td className={`sticky left-0 z-10 px-4 py-2.5 ${selId === r.id ? 'bg-sage-light' : 'bg-white'}`}>
                           <div className="flex items-center gap-1.5 font-medium text-charcoal">
@@ -456,13 +450,22 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
                             {r.badges.map((b) => <span key={b} className="rounded-full bg-cream px-1.5 py-0.5 text-[0.65rem]">{b}</span>)}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-charcoal">
-                          {r.scopeN != null ? <>{r.scopeN} <span className="text-graysage/70">· {churchTotal ? Math.round((r.scopeN / churchTotal) * 100) : 0}%</span></> : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>}
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-charcoal">
+                          {r.scopeN != null ? r.scopeN : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>}
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums" style={{ color: sev(r.area) }}>{r.area == null ? '·' : `${r.area}%`}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums" style={{ color: sev(r.propia) }}>{r.propia == null ? '·' : `${r.propia}%`}</td>
-                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums" style={{ color: sev(r.asignada) }}>{r.asignada == null ? '·' : `${r.asignada}%`}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-charcoal">{r.acts || <span className="text-graysage/40">·</span>}</td>
+                        <td className="px-3 py-2.5">
+                          {r.asignada == null ? (
+                            <span className="text-xs text-graysage/50">Sin actividades que dirija</span>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="relative h-2.5 w-24 shrink-0 overflow-hidden rounded-full bg-cream">
+                                <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${r.asignada}%`, backgroundColor: sev(r.asignada) }} />
+                              </span>
+                              <span className="w-9 shrink-0 text-right font-semibold tabular-nums" style={{ color: sev(r.asignada) }}>{r.asignada}%</span>
+                              <span className="text-xs font-medium" style={{ color: sev(r.asignada) }}>{word(r.asignada)}</span>
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     </Fragment>
                   )
@@ -475,7 +478,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
             ? <LeaderDetail row={selRow} raw={raw} range={range} churchTotal={churchTotal} />
             : <p className="text-center text-xs text-graysage/60">Toca una fila para ver el detalle individual de esa cabeza (y aislar su gente en el mapa).</p>}
 
-          <p className="text-xs text-graysage/70"><b style={{ color: '#5CA27B' }}>El líder</b> (su propio compromiso): <b>Cuando le toca</b> = aparece en los servicios que dirige o sirve. <b style={{ color: '#B9A36B' }}>Su gente</b> (a cargo): <b>Participación</b> = su asistencia semanal. <span title="pendiente de asignar">“—”</span> = alcance sin asignar · “·” = no aplica a ese rol.</p>
+          <p className="text-xs text-graysage/70"><b>¿Aparece cuando le toca?</b> = de los servicios que dirige o sirve, en cuántos estuvo presente. Toca una fila para ver su asistencia general, el desempeño de su área y sus actividades. <span title="pendiente de asignar">“—”</span> = alcance sin asignar.</p>
         </>
       )}
     </div>
