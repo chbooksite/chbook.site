@@ -389,14 +389,14 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   const weakest = accountable.length ? accountable.reduce((a, b) => (b.asignada! < a.asignada! ? b : a)) : null
   const strongest = accountable.length ? accountable.reduce((a, b) => (b.asignada! > a.asignada! ? b : a)) : null
 
-  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['asignada', 'Asist. asignada'], ['area', 'Desemp. área'], ['scopeN', 'A cargo'], ['acts', 'Actividades'], ['propia', 'Asist. propia']]
+  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['asignada', 'Cuando le toca'], ['area', 'Participación'], ['scopeN', 'A cargo'], ['acts', 'Actividades'], ['propia', 'Asistencia']]
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
         <div>
           <h3 className="font-serif text-lg font-semibold text-charcoal">Líderes</h3>
-          <p className="text-sm text-graysage">Cada persona con rol es una cabeza de la iglesia. Se evalúa a quién lidera, qué actividades tiene a su cargo y si aparece cuando le toca.</p>
+          <p className="text-sm text-graysage">Cada persona con rol es una cabeza de la iglesia. Las columnas <b style={{ color: '#5CA27B' }}>verdes</b> miden su propio compromiso; las <b style={{ color: '#B9A36B' }}>doradas</b>, a su gente a cargo. Toca una fila para ver el detalle.</p>
         </div>
         <RangeControl value={range} onChange={setRange} size="sm" />
       </div>
@@ -425,13 +425,17 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
           <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-black/5">
             <table className="w-full min-w-[660px] text-sm">
               <thead>
+                <tr className="text-[0.68rem] uppercase tracking-wide">
+                  <th rowSpan={2} className="sticky left-0 z-10 bg-white px-4 py-2 text-left align-bottom text-xs font-medium normal-case tracking-normal text-graysage">Responsable</th>
+                  <th colSpan={2} className="border-b-2 px-3 pt-2 pb-1 text-center font-semibold" style={{ color: '#B9A36B', borderColor: '#B9A36B55' }}>Su gente</th>
+                  <th colSpan={3} className="border-b-2 px-3 pt-2 pb-1 text-center font-semibold" style={{ color: '#5CA27B', borderColor: '#5CA27B55' }}>El líder</th>
+                </tr>
                 <tr className="border-b border-black/5 text-xs text-graysage">
-                  <th className="sticky left-0 z-10 bg-white px-4 py-2.5 text-left font-medium">Responsable</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Personas a cargo">A cargo</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Actividades semanales de las que es responsable">Act./sem</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="En cuántos periodos del rango asistió a algún servicio">Asist. propia</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Presencia en las actividades que lideraba o servía: ¿aparece cuando le toca?">Asist. asignada</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Participación semanal de la gente a su cargo">Desemp. área</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Personas que lidera (su alcance). Si lidera varios grupos, es la suma.">A cargo</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Participación semanal de la gente a su cargo (desempeño del área).">Participación</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Con qué frecuencia el propio líder asiste a la iglesia.">Asistencia</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Si el líder aparece en los servicios que dirige o sirve: ¿aparece cuando le toca?">Cuando le toca</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Actividades por semana de las que es responsable.">Actividades</th>
                 </tr>
               </thead>
               <tbody>
@@ -455,10 +459,10 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
                         <td className="px-3 py-2.5 text-right tabular-nums text-charcoal">
                           {r.scopeN != null ? <>{r.scopeN} <span className="text-graysage/70">· {churchTotal ? Math.round((r.scopeN / churchTotal) * 100) : 0}%</span></> : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>}
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-charcoal">{r.acts || <span className="text-graysage/40">·</span>}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums" style={{ color: sev(r.area) }}>{r.area == null ? '·' : `${r.area}%`}</td>
                         <td className="px-3 py-2.5 text-right tabular-nums" style={{ color: sev(r.propia) }}>{r.propia == null ? '·' : `${r.propia}%`}</td>
                         <td className="px-3 py-2.5 text-right font-semibold tabular-nums" style={{ color: sev(r.asignada) }}>{r.asignada == null ? '·' : `${r.asignada}%`}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums" style={{ color: sev(r.area) }}>{r.area == null ? '·' : `${r.area}%`}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-charcoal">{r.acts || <span className="text-graysage/40">·</span>}</td>
                       </tr>
                     </Fragment>
                   )
@@ -471,7 +475,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
             ? <LeaderDetail row={selRow} raw={raw} range={range} churchTotal={churchTotal} />
             : <p className="text-center text-xs text-graysage/60">Toca una fila para ver el detalle individual de esa cabeza (y aislar su gente en el mapa).</p>}
 
-          <p className="text-xs text-graysage/70"><b>Asist. asignada</b>: presencia en las actividades que lideraba o servía (¿aparece cuando le toca?). <b>Desemp. área</b>: participación semanal de la gente a su cargo. <span title="pendiente de asignar">“—”</span> = alcance aún sin asignar · “·” = no aplica a ese rol.</p>
+          <p className="text-xs text-graysage/70"><b style={{ color: '#5CA27B' }}>El líder</b> (su propio compromiso): <b>Cuando le toca</b> = aparece en los servicios que dirige o sirve. <b style={{ color: '#B9A36B' }}>Su gente</b> (a cargo): <b>Participación</b> = su asistencia semanal. <span title="pendiente de asignar">“—”</span> = alcance sin asignar · “·” = no aplica a ese rol.</p>
         </>
       )}
     </div>
