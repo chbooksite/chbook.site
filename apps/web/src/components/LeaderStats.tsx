@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { supabase, fetchAll } from '../lib/supabase'
 import { readAssignees, readAudience, audienceIsEmpty } from '../lib/activity'
 import { flockMemberIds, type Flock, type FlockMember } from '../lib/flock'
 import { readAgeRanges, type AgeRangeDef } from '../lib/member'
 import Insight from './Insight'
-import RangeControl, { DEFAULT_RANGE, bucketKey, cutoff, type Range } from './RangeControl'
+import RangeControl, { DEFAULT_RANGE, bucketKey, bucketLabel, cutoff, type Range } from './RangeControl'
 import { entityColor } from '../lib/mapColors'
 
 // Sección LÍDERES. Los roles son las CABEZAS de la iglesia: toda persona con un
@@ -31,6 +32,7 @@ interface Data {
   scheduleResponsible: Map<string, Set<string>>
   schedulePred: Map<string, Set<string>>
   scheduleTeams: Map<string, Set<string>>
+  scheduleName: Map<string, string>
   svcs: Svc[]
   attBySvc: Map<string, Set<string>>
   ranges: AgeRangeDef[]
@@ -43,6 +45,128 @@ interface LeaderRow {
   scheduleIds: Set<string>; predScheduleIds: Set<string>; isPred: boolean
 }
 type SortKey = 'tier' | 'scopeN' | 'acts' | 'propia' | 'asignada' | 'area'
+type RowC = LeaderRow & { scopeN: number | null; acts: number; ownN: number; asignada: number | null; propia: number | null; area: number | null; pred: number | null }
+
+const SCOPE_LABEL: Record<LeaderRow['scopeKind'], string> = {
+  congregacion: 'Toda la congregación', equipo: 'Su(s) equipo(s)', rebaño: 'Rebaño asignado', pendiente: 'Sin asignar', predicador: 'Predicación',
+}
+
+function Stat({ label, value, color, sub, strong }: { label: string; value: string; color?: string; sub?: string; strong?: boolean }) {
+  return (
+    <div className={`rounded-xl px-3 py-2.5 ${strong ? 'bg-sage-light/60 ring-1 ring-sage/30' : 'bg-cream/70'}`}>
+      <p className="text-[0.7rem] leading-tight text-graysage">{label}</p>
+      <p className="mt-0.5 font-serif text-xl font-semibold tabular-nums" style={{ color: color ?? '#2d2d2d' }}>{value}</p>
+      {sub && <p className="text-[0.65rem] leading-tight text-graysage/70">{sub}</p>}
+    </div>
+  )
+}
+
+function DetailTrend({ points }: { points: { label: string; asignada: number | null; area: number | null }[] }) {
+  const usable = points.filter((p) => p.asignada != null || p.area != null)
+  if (usable.length < 2) return <p className="py-6 text-center text-xs text-graysage/60">Pocos periodos con datos para la tendencia.</p>
+  return (
+    <ResponsiveContainer width="100%" height={160}>
+      <LineChart data={points} margin={{ left: -18, right: 8, top: 6, bottom: 0 }}>
+        <CartesianGrid strokeOpacity={0.06} vertical={false} />
+        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} minTickGap={14} />
+        <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={34} domain={[0, 100]} unit="%" />
+        <Tooltip formatter={(v, n) => [v == null ? '—' : `${v}%`, n === 'asignada' ? 'Cuando le toca' : 'Su área']} />
+        <Line type="monotone" dataKey="asignada" stroke="#5CA27B" strokeWidth={2.5} dot={{ r: 3 }} connectNulls name="asignada" />
+        <Line type="monotone" dataKey="area" stroke="#B9A36B" strokeWidth={2.5} strokeDasharray="4 3" dot={{ r: 3 }} connectNulls name="area" />
+      </LineChart>
+    </ResponsiveContainer>
+  )
+}
+
+// Perfil individual de la cabeza seleccionada: lo que la tabla comparativa resume
+// en una fila, aquí se abre — su histórico ("¿aparece cuando le toca?" vs. su
+// área, periodo a periodo) y las actividades concretas a su cargo.
+function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; range: Range; churchTotal: number }) {
+  const hist = useMemo(() => {
+    const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
+    const byP = new Map<string, { at: Date; own: number; ownPres: number; area: Set<string> }>()
+    for (const s of rng) {
+      const k = bucketKey(s.at, range.unit)
+      const e = byP.get(k) ?? { at: s.at, own: 0, ownPres: 0, area: new Set<string>() }
+      e.at = s.at
+      if (s.scheduleId && row.scheduleIds.has(s.scheduleId)) { e.own++; if (raw.attBySvc.get(s.id)?.has(row.id)) e.ownPres++ }
+      if (row.scope) { const pres = raw.attBySvc.get(s.id); if (pres) for (const m of row.scope) if (pres.has(m)) e.area.add(m) }
+      byP.set(k, e)
+    }
+    return [...byP.keys()].sort().map((k) => {
+      const e = byP.get(k)!
+      const label = range.unit === 'sem' ? e.at.toLocaleDateString('es', { day: 'numeric', month: 'short' }) : bucketLabel(k, range.unit)
+      return { label, asignada: e.own ? Math.round((e.ownPres / e.own) * 100) : null, area: row.scope && row.scope.size ? Math.round((e.area.size / row.scope.size) * 100) : null }
+    })
+  }, [raw, range, row])
+
+  const acts = useMemo(() => {
+    const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
+    const m = new Map<string, { total: number; present: number }>()
+    for (const s of rng) {
+      if (!s.scheduleId || !row.scheduleIds.has(s.scheduleId)) continue
+      const e = m.get(s.scheduleId) ?? { total: 0, present: 0 }
+      e.total++; if (raw.attBySvc.get(s.id)?.has(row.id)) e.present++
+      m.set(s.scheduleId, e)
+    }
+    return [...m.entries()]
+      .map(([sid, v]) => ({ id: sid, name: raw.scheduleName.get(sid) ?? 'Actividad', pred: row.predScheduleIds.has(sid), ...v }))
+      .sort((a, b) => b.total - a.total || b.present - a.present)
+  }, [raw, range, row])
+
+  return (
+    <div className="rounded-2xl bg-white p-4 ring-1 ring-sage/25">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: entityColor(row.id) }} />
+          <div>
+            <p className="font-serif text-base font-semibold text-charcoal">{row.name}</p>
+            <p className="text-xs text-graysage">{row.label} · {SCOPE_LABEL[row.scopeKind]}</p>
+          </div>
+        </div>
+        <span className="rounded-full bg-cream px-2.5 py-1 text-[0.7rem] text-graysage">Detalle individual</span>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        <Stat label="A cargo" value={row.scopeN != null ? String(row.scopeN) : '—'} sub={row.scopeN != null && churchTotal ? `${Math.round((row.scopeN / churchTotal) * 100)}% de la iglesia` : row.scopeKind === 'pendiente' ? 'sin asignar' : 'no aplica'} />
+        <Stat label="Actividades/sem" value={row.acts ? String(row.acts) : '·'} sub={row.ownN ? `${row.ownN} servicios en rango` : 'sin servicios aún'} />
+        <Stat label="Asist. propia" value={row.propia == null ? '·' : `${row.propia}%`} color={sev(row.propia)} sub="periodos con asistencia" />
+        <Stat label="¿Aparece cuando le toca?" value={row.asignada == null ? '·' : `${row.asignada}%`} color={sev(row.asignada)} sub="en lo que lidera/sirve" strong />
+        <Stat label="Desemp. del área" value={row.area == null ? '·' : `${row.area}%`} color={sev(row.area)} sub="participación de su gente" />
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-5">
+        <div className="lg:col-span-3">
+          <div className="mb-1 flex items-center gap-3 text-[0.7rem] text-graysage">
+            <span className="font-medium">Histórico por {range.unit === 'sem' ? 'semana' : range.unit === 'mes' ? 'mes' : 'año'}</span>
+            <span className="flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-full" style={{ backgroundColor: '#5CA27B' }} />cuando le toca</span>
+            <span className="flex items-center gap-1"><span className="inline-block h-0 w-3 border-t-2 border-dashed" style={{ borderColor: '#B9A36B' }} />su área</span>
+          </div>
+          <DetailTrend points={hist} />
+        </div>
+        <div className="lg:col-span-2">
+          <p className="mb-2 text-[0.7rem] font-medium text-graysage">Actividades a su cargo</p>
+          {acts.length === 0 ? (
+            <p className="rounded-xl bg-cream/60 px-3 py-4 text-center text-xs text-graysage/70">Sin actividades realizadas en este rango.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {acts.map((a) => {
+                const pct = a.total ? Math.round((a.present / a.total) * 100) : 0
+                return (
+                  <div key={a.id} className="flex items-center gap-2 text-xs">
+                    <span className="flex-1 truncate text-charcoal" title={a.name}>{a.name}{a.pred && <span className="ml-1 rounded-full bg-sage-light px-1.5 py-0.5 text-[0.6rem] font-medium text-sage-dark">predica</span>}</span>
+                    <span className="w-14 shrink-0 text-right tabular-nums text-graysage">{a.present}/{a.total}</span>
+                    <span className="w-9 shrink-0 text-right font-semibold tabular-nums" style={{ color: sev(pct) }}>{pct}%</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export default function LeaderStats({ churchId, onSelect }: { churchId: string; onSelect?: (leaderId: string | null) => void }) {
   const [range, setRange] = useState<Range>(DEFAULT_RANGE)
@@ -61,7 +185,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
         supabase.from('roles').select('id, key'),
         supabase.from('teams').select('id, name'),
         supabase.from('member_teams').select('member_id, team_id, is_leader'),
-        supabase.from('activity_schedules').select('id, assignees').eq('church_id', churchId),
+        supabase.from('activity_schedules').select('id, name, assignees').eq('church_id', churchId),
         supabase.from('schedule_teams').select('schedule_id, team_id'),
         supabase.from('service_attendance').select('service_id, starts_at, schedule_id'),
         supabase.from('leader_flock').select('member_id, audience, manual_member_ids'),
@@ -98,7 +222,9 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
       }
       const scheduleResponsible = new Map<string, Set<string>>()
       const schedulePred = new Map<string, Set<string>>()
-      for (const s of (schRes.data ?? []) as { id: string; assignees: unknown }[]) {
+      const scheduleName = new Map<string, string>()
+      for (const s of (schRes.data ?? []) as { id: string; name: string | null; assignees: unknown }[]) {
+        scheduleName.set(s.id, s.name ?? 'Actividad')
         const asg = readAssignees(s.assignees)
         const resp = new Set<string>(), pred = new Set<string>()
         for (const a of asg) {
@@ -130,7 +256,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
         flockByLeader.set(r.member_id, { audience: readAudience(r.audience), manual: r.manual_member_ids ?? [] })
       }
 
-      setRaw({ activeIds, memberName, memberRoleKeys, teamName, teamMembers, memberLedTeams, scheduleResponsible, schedulePred, scheduleTeams, svcs, attBySvc, ranges, universe, flockByLeader })
+      setRaw({ activeIds, memberName, memberRoleKeys, teamName, teamMembers, memberLedTeams, scheduleResponsible, schedulePred, scheduleTeams, scheduleName, svcs, attBySvc, ranges, universe, flockByLeader })
     })()
     return () => { alive = false }
   }, [churchId])
@@ -180,7 +306,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
     return out
   }, [raw])
 
-  const rows = useMemo(() => {
+  const rows = useMemo<RowC[]>(() => {
     if (!raw) return []
     const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
     const periods = new Set(rng.map((s) => bucketKey(s.at, range.unit)))
@@ -213,6 +339,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   }, [rows, sortKey])
 
   const churchTotal = raw ? raw.activeIds.size : 0
+  const selRow = rows.find((r) => r.id === selId) ?? null
   const accountable = rows.filter((r) => r.asignada != null && r.ownN >= 3)
   const weakest = accountable.length ? accountable.reduce((a, b) => (b.asignada! < a.asignada! ? b : a)) : null
   const strongest = accountable.length ? accountable.reduce((a, b) => (b.asignada! > a.asignada! ? b : a)) : null
@@ -294,6 +421,10 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
               </tbody>
             </table>
           </div>
+
+          {selRow && raw
+            ? <LeaderDetail row={selRow} raw={raw} range={range} churchTotal={churchTotal} />
+            : <p className="text-center text-xs text-graysage/60">Toca una fila para ver el detalle individual de esa cabeza (y aislar su gente en el mapa).</p>}
 
           <p className="text-xs text-graysage/70"><b>Asist. asignada</b>: presencia en las actividades que lideraba o servía (¿aparece cuando le toca?). <b>Desemp. área</b>: participación semanal de la gente a su cargo. <span title="pendiente de asignar">“—”</span> = alcance aún sin asignar · “·” = no aplica a ese rol.</p>
         </>
