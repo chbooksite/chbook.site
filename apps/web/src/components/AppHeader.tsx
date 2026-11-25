@@ -35,6 +35,9 @@ export default function AppHeader({ dark = false }: { dark?: boolean }) {
           <NavLink to="/asistencia" className={linkCls}>
             Asistencia
           </NavLink>
+          <NavLink to="/cobertura" className={linkCls}>
+            Cobertura
+          </NavLink>
           <NavLink to="/ajustes" className={linkCls}>
             Ajustes
           </NavLink>

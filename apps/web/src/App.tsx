@@ -8,6 +8,7 @@ import Members from './pages/Members'
 import MemberProfile from './pages/MemberProfile'
 import Calendar from './pages/Calendar'
 import Attendance from './pages/Attendance'
+import Coverage from './pages/Coverage'
 import Settings from './pages/Settings'
 
 export default function App() {
@@ -25,6 +26,7 @@ export default function App() {
             <Route path="/miembros/:id" element={<MemberProfile />} />
             <Route path="/calendario" element={<Calendar />} />
             <Route path="/asistencia" element={<Attendance />} />
+            <Route path="/cobertura" element={<Coverage />} />
             <Route path="/ajustes" element={<Settings />} />
           </Route>
 
