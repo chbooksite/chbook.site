@@ -57,6 +57,56 @@ export function flockMemberIds(leaderId: string, flock: Flock, members: FlockMem
 
 export const EMPTY_FLOCK: Flock = { audience: { all: false, roleIds: [], teamIds: [], ageKeys: [], filters: [] }, manual: [] }
 
+// ALCANCES SEGMENTADOS de una cabeza. Una persona puede tener varios a la vez y se
+// evalúan por separado (lo pidió el usuario). Dos clases:
+//  · 'equipo'  → líder de equipo: el rebaño son los MIEMBROS de ese equipo,
+//                automático y fijo (no se quita a nadie en el plan base).
+//  · 'iglesia' → líder de iglesia (rol líder/pastor): rebaño flexible por segmento
+//                (Audience) + manuales; un pastor sin rebaño explícito cubre a toda
+//                la iglesia.
+export interface LeaderScope { kind: 'equipo' | 'iglesia'; teamId?: string; ids: Set<string> }
+
+export interface ScopeCtx {
+  ledTeamIds: string[]
+  teamMembers: Map<string, Set<string>>
+  isChurchLeader: boolean
+  isPastor: boolean
+  activeIds: Set<string>
+  flock: Flock | null | undefined
+  universe: FlockMember[]
+  ranges: AgeRangeDef[]
+}
+
+// ¿La cabeza tiene un rebaño de iglesia definido (segmento o manuales)?
+export function hasChurchFlock(f: Flock | null | undefined): boolean {
+  return !!f && (f.audience.all || !audienceIsEmpty(f.audience) || f.manual.length > 0)
+}
+
+export function leaderScopes(leaderId: string, ctx: ScopeCtx): LeaderScope[] {
+  const out: LeaderScope[] = []
+  for (const tid of ctx.ledTeamIds) {
+    const ids = new Set(ctx.teamMembers.get(tid) ?? [])
+    ids.delete(leaderId)
+    out.push({ kind: 'equipo', teamId: tid, ids })
+  }
+  if (ctx.isChurchLeader) {
+    if (hasChurchFlock(ctx.flock)) {
+      out.push({ kind: 'iglesia', ids: flockMemberIds(leaderId, ctx.flock as Flock, ctx.universe, ctx.ranges) })
+    } else if (ctx.isPastor) {
+      const ids = new Set(ctx.activeIds); ids.delete(leaderId)
+      out.push({ kind: 'iglesia', ids })
+    }
+  }
+  return out
+}
+
+// Unión de las personas de varios alcances (para el total "a cargo").
+export function unionScopes(scopes: LeaderScope[]): Set<string> {
+  const out = new Set<string>()
+  for (const s of scopes) for (const id of s.ids) out.add(id)
+  return out
+}
+
 export async function loadFlock(leaderId: string): Promise<Flock> {
   const { data } = await supabase.from('leader_flock').select('audience, manual_member_ids').eq('member_id', leaderId).maybeSingle()
   if (!data) return { ...EMPTY_FLOCK }

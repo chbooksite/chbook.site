@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Navigate, Link } from 'react-router-dom'
 import { useAuth } from '../lib/auth-context'
 import { supabase } from '../lib/supabase'
 import AppHeader from '../components/AppHeader'
 import AudiencePicker from '../components/AudiencePicker'
-import { readAudience, audienceIsEmpty, audienceFilterLabel } from '../lib/activity'
-import { EMPTY_FLOCK, FLOCK_ROLE_KEYS, flockMemberIds, saveFlock, type Flock, type FlockMember } from '../lib/flock'
+import { readAudience, audienceFilterLabel } from '../lib/activity'
+import { EMPTY_FLOCK, flockMemberIds, hasChurchFlock, leaderScopes, unionScopes, saveFlock, type Flock, type FlockMember } from '../lib/flock'
 import { readAgeRanges, type AgeRangeDef } from '../lib/member'
 import { entityColor } from '../lib/mapColors'
 
@@ -16,7 +16,13 @@ import { entityColor } from '../lib/mapColors'
 // cerca, y se asigna el rebaño sin entrar al perfil de cada quien. Alimenta el
 // modo "Cobertura" del mapa.
 
-const PASTOR_P = 'pastor_principal', PASTOR_A = 'pastor_afiliado'
+const PASTOR_P = 'pastor_principal', PASTOR_A = 'pastor_afiliado', LIDER = 'lider'
+const covGroup = (tier: number) => (tier <= 1 ? 'Pastorado' : tier === 2 ? 'Líderes de iglesia' : 'Líderes de equipo')
+
+interface Cabeza {
+  id: string; name: string; tier: number; roleLabel: string
+  isChurchLeader: boolean; isPastor: boolean; ledTeamIds: string[]
+}
 
 interface Data {
   universe: FlockMember[]
@@ -102,43 +108,51 @@ export default function Coverage() {
     return () => { alive = false }
   }, [membership])
 
-  // Cabezas = miembros activos con rol de líder/pastor (los que pueden tener ovejas).
-  const cabezas = useMemo(() => {
+  const activeIds = useMemo(() => new Set((raw?.universe ?? []).map((m) => m.id)), [raw])
+
+  // Cabezas = líderes de iglesia (rol líder/pastor) y líderes de equipo (is_leader).
+  // Un pastor o líder general es "líder de iglesia" (rebaño flexible). Quien lleva un
+  // equipo es "líder de equipo" (rebaño = su equipo). Se puede ser ambos.
+  const cabezas = useMemo<Cabeza[]>(() => {
     if (!raw) return []
-    const out: { id: string; name: string; label: string; tier: number }[] = []
+    const out: Cabeza[] = []
     for (const m of raw.universe) {
       const keys = raw.memberRoleKeys.get(m.id) ?? new Set<string>()
-      const isHead = FLOCK_ROLE_KEYS.some((k) => keys.has(k))
-      if (!isHead) continue
-      const led = raw.memberLedTeams.get(m.id) ?? []
-      let tier = 2, label = 'Líder'
-      if (keys.has(PASTOR_P)) { tier = 0; label = 'Pastor principal' }
-      else if (keys.has(PASTOR_A)) { tier = 1; label = 'Pastor afiliado' }
-      else if (led.length) { const names = led.map((t) => raw.teamName.get(t) ?? 'equipo'); label = 'Líder de ' + (names.length <= 2 ? names.join(' y ') : `${names[0]} +${names.length - 1}`) }
-      out.push({ id: m.id, name: raw.memberName.get(m.id) ?? 'Cabeza', label, tier })
+      const ledTeamIds = raw.memberLedTeams.get(m.id) ?? []
+      const isPastor = keys.has(PASTOR_P) || keys.has(PASTOR_A)
+      const isChurchLeader = isPastor || keys.has(LIDER)
+      if (!isChurchLeader && ledTeamIds.length === 0) continue
+      let tier = 3, roleLabel = 'Líder de equipo'
+      if (keys.has(PASTOR_P)) { tier = 0; roleLabel = 'Pastor principal' }
+      else if (keys.has(PASTOR_A)) { tier = 1; roleLabel = 'Pastor afiliado' }
+      else if (isChurchLeader) { tier = 2; roleLabel = 'Líder de iglesia' }
+      out.push({ id: m.id, name: raw.memberName.get(m.id) ?? 'Cabeza', tier, roleLabel, isChurchLeader, isPastor, ledTeamIds })
     }
     return out.sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name))
   }, [raw])
 
-  // Cobertura: una persona está cubierta si está en el rebaño de alguna cabeza O en
-  // un equipo con líder. Igual criterio que el modo "Cobertura" del mapa.
-  const coverage = useMemo(() => {
-    if (!raw) return { covered: new Set<string>(), count: new Map<string, number>() }
-    const covered = new Set<string>()
-    const count = new Map<string, number>() // cuántas cabezas cubren a cada persona
-    const add = (id: string) => { covered.add(id); count.set(id, (count.get(id) ?? 0) + 1) }
-    for (const c of cabezas) {
-      const ids = flockMemberIds(c.id, flocks.get(c.id) ?? EMPTY_FLOCK, raw.universe, raw.ranges)
-      for (const id of ids) add(id)
+  // Alcances segmentados de una cabeza (un alcance por equipo que lidera + el de
+  // iglesia si aplica). Usa el borrador cuando se está editando esa cabeza.
+  const scopesOf = useMemo(() => {
+    return (c: Cabeza) => {
+      if (!raw) return []
+      const flock = editing === c.id ? draft : (flocks.get(c.id) ?? null)
+      return leaderScopes(c.id, {
+        ledTeamIds: c.ledTeamIds, teamMembers: raw.teamMembers, isChurchLeader: c.isChurchLeader, isPastor: c.isPastor,
+        activeIds, flock, universe: raw.universe, ranges: raw.ranges,
+      })
     }
-    for (const [, teams] of raw.memberLedTeams) for (const t of teams) for (const m of raw.teamMembers.get(t) ?? []) add(m)
-    return { covered, count }
-  }, [raw, cabezas, flocks])
+  }, [raw, flocks, editing, draft, activeIds])
 
-  const activeIds = useMemo(() => new Set((raw?.universe ?? []).map((m) => m.id)), [raw])
+  // Cobertura: una persona está cubierta si cae en algún alcance de alguna cabeza.
+  const coverage = useMemo(() => {
+    const covered = new Set<string>()
+    for (const c of cabezas) for (const id of unionScopes(scopesOf(c))) covered.add(id)
+    return covered
+  }, [cabezas, scopesOf])
   const uncovered = useMemo(() => {
     if (!raw) return []
-    return [...activeIds].filter((id) => !coverage.covered.has(id)).map((id) => ({ id, name: raw.memberName.get(id) ?? '—' })).sort((a, b) => a.name.localeCompare(b.name))
+    return [...activeIds].filter((id) => !coverage.has(id)).map((id) => ({ id, name: raw.memberName.get(id) ?? '—' })).sort((a, b) => a.name.localeCompare(b.name))
   }, [raw, activeIds, coverage])
 
   const draftCount = useMemo(() => (raw && editing ? flockMemberIds(editing, draft, raw.universe, raw.ranges).size : 0), [raw, editing, draft])
@@ -159,7 +173,7 @@ export default function Coverage() {
   if (!membership) return <Navigate to="/onboarding" replace />
 
   const total = activeIds.size
-  const coveredN = coverage.covered.size
+  const coveredN = coverage.size
   const pct = total ? Math.round((coveredN / total) * 100) : 0
   const ranges = raw?.ranges ?? []
 
@@ -219,19 +233,24 @@ export default function Coverage() {
             <div className="mt-6 space-y-3">
               {cabezas.length === 0 ? (
                 <p className="rounded-2xl bg-white py-10 text-center text-sm text-graysage ring-1 ring-black/5">Aún no hay líderes ni pastores con rol asignado.</p>
-              ) : cabezas.map((c) => {
+              ) : cabezas.map((c, i) => {
+                const scopes = scopesOf(c)
+                const teamScopes = scopes.filter((s) => s.kind === 'equipo')
+                const n = unionScopes(scopes).size
                 const f = flocks.get(c.id) ?? EMPTY_FLOCK
-                const n = flockMemberIds(c.id, f, raw.universe, raw.ranges).size
-                const hasFlock = f.audience.all || !audienceIsEmpty(f.audience) || f.manual.length > 0
+                const hasFlock = hasChurchFlock(f)
                 const isEditing = editing === c.id
+                const groupHdr = i === 0 || covGroup(cabezas[i - 1].tier) !== covGroup(c.tier)
                 return (
-                  <div key={c.id} className={`rounded-2xl bg-white p-4 ring-1 transition ${isEditing ? 'ring-sage/40' : 'ring-black/5'}`}>
+                  <Fragment key={c.id}>
+                    {groupHdr && <p className="pt-2 text-xs font-semibold uppercase tracking-wide text-graysage">{covGroup(c.tier)}</p>}
+                    <div className={`rounded-2xl bg-white p-4 ring-1 transition ${isEditing ? 'ring-sage/40' : 'ring-black/5'}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: entityColor(c.id) }} />
                         <div>
                           <Link to={`/miembros/${c.id}`} className="font-medium text-charcoal hover:text-sage-dark">{c.name}</Link>
-                          <p className="text-xs text-graysage">{c.label}</p>
+                          <p className="text-xs text-graysage">{c.roleLabel}{c.isChurchLeader && teamScopes.length > 0 && ` · también lidera ${teamScopes.map((s) => raw.teamName.get(s.teamId!) ?? 'equipo').join(', ')}`}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -239,16 +258,34 @@ export default function Coverage() {
                           <span className="font-serif text-lg font-semibold text-charcoal tabular-nums">{n}</span>
                           <span className="ml-1 text-xs text-graysage">a cargo</span>
                         </span>
-                        {!isEditing && <button onClick={() => startEdit(c.id)} className="rounded-lg bg-sage-light px-3 py-1.5 text-xs font-medium text-sage-dark transition hover:bg-sage/20">{hasFlock ? 'Editar' : 'Asignar'}</button>}
+                        {!isEditing && c.isChurchLeader && <button onClick={() => startEdit(c.id)} className="rounded-lg bg-sage-light px-3 py-1.5 text-xs font-medium text-sage-dark transition hover:bg-sage/20">{hasFlock ? 'Editar' : 'Asignar'}</button>}
                       </div>
                     </div>
 
-                    {!isEditing && hasFlock && <div className="mt-2 flex flex-wrap gap-1">{flockChips(f)}</div>}
-                    {!isEditing && !hasFlock && <p className="mt-2 text-xs text-graysage/60">Sin rebaño asignado todavía.</p>}
+                    {/* Alcances segmentados: un alcance por equipo (automático) + el de iglesia. */}
+                    {!isEditing && (
+                      <div className="mt-2 space-y-1.5">
+                        {teamScopes.map((s) => (
+                          <div key={s.teamId} className="flex items-center gap-2 text-xs">
+                            <span className="rounded-full bg-clay/10 px-2 py-0.5 font-medium text-clay">Equipo</span>
+                            <span className="text-charcoal">{raw.teamName.get(s.teamId!) ?? 'equipo'}</span>
+                            <span className="tabular-nums text-graysage">· {s.ids.size} <span className="text-graysage/60">automático</span></span>
+                          </div>
+                        ))}
+                        {c.isChurchLeader && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="rounded-full bg-sage-light px-2 py-0.5 font-medium text-sage-dark">Iglesia</span>
+                            {hasFlock ? flockChips(f) : c.isPastor ? <span className="text-graysage">Toda la iglesia (por defecto)</span> : <span className="text-graysage/60">Sin ovejas de iglesia asignadas</span>}
+                          </div>
+                        )}
+                        {!c.isChurchLeader && teamScopes.length === 0 && <p className="text-xs text-graysage/60">Sin equipo asignado.</p>}
+                      </div>
+                    )}
 
                     {isEditing && (
                       <div className="mt-3 border-t border-black/5 pt-3">
-                        <p className="mb-2 text-xs font-medium text-graysage">Define el rebaño por segmento (se combinan) o toda la iglesia:</p>
+                        {teamScopes.length > 0 && <p className="mb-2 text-xs text-graysage">Sus equipos ({teamScopes.map((s) => raw.teamName.get(s.teamId!)).join(', ')}) entran automáticos. Aquí defines su alcance <b>como líder de iglesia</b>:</p>}
+                        {teamScopes.length === 0 && <p className="mb-2 text-xs font-medium text-graysage">Define el rebaño por segmento (se combinan) o toda la iglesia:</p>}
                         <AudiencePicker
                           value={draft.audience}
                           onChange={(a) => setDraft((d) => ({ ...d, audience: a }))}
@@ -276,7 +313,7 @@ export default function Coverage() {
                           )}
                         </div>
                         <div className="mt-3 flex items-center justify-between gap-2">
-                          <p className="text-sm text-charcoal">Alcance: <b>{draftCount} personas</b></p>
+                          <p className="text-sm text-charcoal">Alcance como líder de iglesia: <b>{draftCount} personas</b></p>
                           <div className="flex items-center gap-2">
                             <button onClick={cancel} className="rounded-lg px-3 py-1.5 text-xs font-medium text-graysage hover:bg-cream">Cancelar</button>
                             <button onClick={save} disabled={saving} className="rounded-lg bg-sage-dark px-4 py-1.5 text-xs font-medium text-white transition hover:bg-sage disabled:opacity-60">{saving ? 'Guardando…' : 'Guardar'}</button>
@@ -285,7 +322,8 @@ export default function Coverage() {
                         {error && <p className="mt-2 text-xs text-clay">{error}</p>}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </Fragment>
                 )
               })}
             </div>
