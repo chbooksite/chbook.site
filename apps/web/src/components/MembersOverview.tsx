@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { supabase } from '../lib/supabase'
 import { ageFromBirth, displayAgeRange, readAgeRanges, DEFAULT_AGE_RANGES, type AgeRangeDef } from '../lib/member'
+import { BAPTIZED, NOT_BAPTIZED, SEX_MALE, SEX_FEMALE } from '../lib/mapColors'
 import Insight from './Insight'
 
 // Base de SEGMENTACIÓN de personas (Pilar A) para el panel: totales + desglose por
@@ -84,9 +85,12 @@ function Bars({ items, accent = '#5CA27B', empty = 'Sin datos' }: { items: Item[
     <div className="space-y-1.5">
       {items.map((it, i) => (
         <div key={i} className="flex items-center gap-2 text-xs">
-          <span className="w-28 shrink-0 truncate text-graysage" title={it.label}>{it.label}</span>
+          <span className="flex w-28 shrink-0 items-center gap-1.5 text-graysage" title={it.label}>
+            {it.color && <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: it.color }} />}
+            <span className="truncate">{it.label}</span>
+          </span>
           <span className="relative h-3 flex-1 overflow-hidden rounded-full bg-cream">
-            <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${(it.value / max) * 100}%`, backgroundColor: accent }} />
+            <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${(it.value / max) * 100}%`, backgroundColor: it.color ?? accent }} />
           </span>
           <span className="w-7 text-right font-medium tabular-nums text-charcoal">{it.value}</span>
         </div>
@@ -102,7 +106,9 @@ function DonutView({ items, total }: { items: Item[]; total: number }) {
   if (data.length > 6) { const top = data.slice(0, 5); const rest = data.slice(5); top.push({ label: 'Otros', value: rest.reduce((a, x) => a + x.value, 0) }); data = top; otherColor = true }
   const sum = data.reduce((a, x) => a + x.value, 0) || 1
   const R = 42, SW = 15, C = 2 * Math.PI * R
-  const colorAt = (i: number) => (otherColor && i === data.length - 1 ? OTHER_COLOR : PIE[i % PIE.length])
+  // Respeta el color semántico del dato (bautismo/sexo/edad, compartido con el
+  // mapa) y cae a la paleta categórica solo cuando el ítem no trae color propio.
+  const colorAt = (i: number) => (otherColor && i === data.length - 1 ? OTHER_COLOR : data[i].color ?? PIE[i % PIE.length])
   let acc = 0
   if (data.length === 0) return <p className="py-2 text-xs text-graysage/60">Sin datos</p>
   return (
@@ -249,22 +255,22 @@ export default function MembersOverview({ churchId, avgAttendance = 0, onMapView
     const nonBapt = list.filter((m) => !m.isBaptized)
     const minors = nonBapt.filter((m) => { const a = ageFromBirth(m.birthDate); return a != null && a < minBaptAge }).length
     const baptism: Item[] = [
-      { label: 'Bautizados', value: baptized, color: C.green },
-      { label: 'Por bautizar', value: nonBapt.length - minors, color: C.gold },
+      { label: 'Bautizados', value: baptized, color: BAPTIZED },
+      { label: 'Por bautizar', value: nonBapt.length - minors, color: NOT_BAPTIZED },
       { label: `Menores de ${minBaptAge}`, value: minors, color: C.grayL },
     ]
     const sexNorm = (s: string | null) => (s ? (SEX_LABEL[s] ?? SEX_LABEL[s.toLowerCase()] ?? null) : null)
     const men = list.filter((m) => sexNorm(m.sex) === 'Hombres').length
     const women = list.filter((m) => sexNorm(m.sex) === 'Mujeres').length
     const sex: Item[] = [
-      { label: 'Hombres', value: men, color: C.slate },
-      { label: 'Mujeres', value: women, color: C.rose },
+      { label: 'Hombres', value: men, color: SEX_MALE },
+      { label: 'Mujeres', value: women, color: SEX_FEMALE },
       { label: 'Sin dato', value: total - men - women, color: C.grayL },
     ]
 
     const ageCount = new Map<string, number>()
     for (const m of list) { const r = displayAgeRange(m.birthDate, m.ageGroup, ageRanges) ?? 'Sin dato'; ageCount.set(r, (ageCount.get(r) ?? 0) + 1) }
-    const byAge: Item[] = [...ageRanges.map((r) => ({ label: r.name, value: ageCount.get(r.name) ?? 0 })), { label: 'Sin dato', value: ageCount.get('Sin dato') ?? 0 }].filter((x) => x.value > 0)
+    const byAge: Item[] = [...ageRanges.map((r) => ({ label: r.name, value: ageCount.get(r.name) ?? 0, color: r.color })), { label: 'Sin dato', value: ageCount.get('Sin dato') ?? 0, color: C.grayL }].filter((x) => x.value > 0)
 
     const inAnyTeam = list.filter((m) => m.teamIds.length > 0).length
     const inAnyRole = list.filter((m) => m.roleIds.length > 0).length

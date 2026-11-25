@@ -3,7 +3,7 @@ import { supabase, fetchAll } from '../lib/supabase'
 import { readAgeRanges, type AgeRangeDef } from '../lib/member'
 import { readAudience, audienceIsEmpty } from '../lib/activity'
 import { flockMemberIds, memberAgeKey, FLOCK_ROLE_KEYS, type Flock, type FlockMember } from '../lib/flock'
-import { entityColor } from '../lib/mapColors'
+import { entityColor, BAPTIZED, NOT_BAPTIZED, SEX_MALE, SEX_FEMALE } from '../lib/mapColors'
 
 // Sección MAPA DE LA IGLESIA. Auditorio tipo mapa de asientos: cada asiento = un
 // miembro activo. Los bloques = rangos de edad (compactos, mismo ancho y mismo
@@ -175,8 +175,8 @@ export default function ChurchMap({ churchId, mode: modeProp, occId: occIdProp, 
       return { groups, colorOf: (k: string) => color.get(k) ?? SIN, rankOf: (k: string) => rank.get(k) ?? 999 }
     }
     if (mode === 'asistencia') return build([['__present__', 'Presentes', PRESENT], ['__absent__', 'Ausentes', ABSENT]])
-    if (mode === 'bautismo') return build([['__bapt__', 'Bautizados', '#1baf7a'], ['__nobapt__', 'No bautizados', '#eb6834']])
-    if (mode === 'sexo') return build([['__m__', 'Hombres', '#2a78d6'], ['__f__', 'Mujeres', '#e87ba4'], ['__nosex__', 'Sin dato', SIN]])
+    if (mode === 'bautismo') return build([['__bapt__', 'Bautizados', BAPTIZED], ['__nobapt__', 'No bautizados', NOT_BAPTIZED]])
+    if (mode === 'sexo') return build([['__m__', 'Hombres', SEX_MALE], ['__f__', 'Mujeres', SEX_FEMALE], ['__nosex__', 'Sin dato', SIN]])
     if (mode === 'edad') return build([...data.ranges.filter((r) => r.enabled).map((r) => [r.key, r.name, r.color] as [string, string, string]), ['__noage__', 'Sin edad', SIN]])
     const nameOf = mode === 'equipos' ? data.teamName : data.leaderName
     const real = [...counts.entries()].filter(([k]) => k !== '__varios__' && k !== '__sin__').sort((a, b) => b[1] - a[1])

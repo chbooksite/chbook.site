@@ -9,6 +9,15 @@ export const MAP_SIN = '#a3abb5'
 export const MAP_PRESENT = '#1baf7a'
 export const MAP_ABSENT = '#d9dbde'
 
+// Colores semánticos fijos por atributo, compartidos entre el mapa y las tarjetas
+// de Miembros: un mismo dato (bautismo, sexo) se ve con el MISMO color en ambos
+// sitios. La edad no va aquí: cada rango trae su color configurado por la iglesia
+// (AgeRangeDef.color), y ese mismo color se usa en el mapa y en la tarjeta.
+export const BAPTIZED = '#1baf7a'
+export const NOT_BAPTIZED = '#eb6834'
+export const SEX_MALE = '#2a78d6'
+export const SEX_FEMALE = '#e87ba4'
+
 // Color estable de una entidad (equipo/líder) por su id.
 export function entityColor(id: string): string {
   let h = 0
