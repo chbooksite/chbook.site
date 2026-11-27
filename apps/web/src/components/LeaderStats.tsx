@@ -20,7 +20,28 @@ import { entityColor } from '../lib/mapColors'
 const PASTOR_P = 'pastor_principal', PASTOR_A = 'pastor_afiliado', LIDER = 'lider', PRED = 'predicador', ADMIN = 'administrador'
 const sev = (v: number | null) => (v == null ? '#B9BBB6' : v >= 75 ? '#5CA27B' : v >= 50 ? '#B9A36B' : '#C2919E')
 const word = (v: number | null) => (v == null ? '' : v >= 75 ? 'Constante' : v >= 50 ? 'Irregular' : 'A reforzar')
-const groupLabel = (tier: number) => (tier <= 1 ? 'Pastorado' : tier === 2 ? 'Líderes de equipo' : tier === 3 ? 'Líderes' : 'Predicadores')
+// Agrupación por FUNCIÓN: pastoral (lideran otros líderes) · de ovejas (líderes de
+// iglesia) · de equipo · predicadores.
+const groupLabel = (tier: number) => (tier <= 1 ? 'Funciones pastorales' : tier === 2 ? 'Líderes de ovejas' : tier === 3 ? 'Líderes de equipo' : 'Predicadores')
+
+// Un ALCANCE de una cabeza: su equipo o su rebaño de iglesia, con el tamaño, el %
+// de la iglesia que representa, y la participación de esa gente EN GENERAL (todos
+// los servicios) y CUANDO LE TOCÓ (las actividades asignadas a ese alcance).
+interface Alc { kind: 'equipo' | 'iglesia'; label: string; size: number; pct: number; gen: number | null; asig: number | null }
+
+// Barra de participación: % coloreado por nivel + palabra plana.
+function Bar({ v }: { v: number | null }) {
+  if (v == null) return <span className="text-xs text-graysage/40">·</span>
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="relative h-2.5 w-16 shrink-0 overflow-hidden rounded-full bg-cream">
+        <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${v}%`, backgroundColor: sev(v) }} />
+      </span>
+      <span className="w-8 shrink-0 text-right text-xs font-semibold tabular-nums" style={{ color: sev(v) }}>{v}%</span>
+      <span className="hidden text-[0.7rem] sm:inline" style={{ color: sev(v) }}>{word(v)}</span>
+    </div>
+  )
+}
 
 interface Svc { id: string; at: Date; scheduleId: string | null }
 interface Data {
@@ -47,7 +68,7 @@ interface LeaderRow {
   scheduleIds: Set<string>; predScheduleIds: Set<string>; isPred: boolean
 }
 type SortKey = 'tier' | 'scopeN' | 'acts' | 'propia' | 'asignada' | 'area'
-type RowC = LeaderRow & { scopeN: number | null; acts: number; ownN: number; asignada: number | null; propia: number | null; area: number | null; pred: number | null }
+type RowC = LeaderRow & { scopeN: number | null; acts: number; ownN: number; asignada: number | null; propia: number | null; area: number | null; pred: number | null; alcances: Alc[]; unionPct: number; unionGen: number | null; unionAsig: number | null }
 
 const SCOPE_LABEL: Record<LeaderRow['scopeKind'], string> = {
   congregacion: 'Toda la congregación', equipo: 'Su(s) equipo(s)', rebaño: 'Rebaño asignado', pendiente: 'Sin asignar', predicador: 'Predicación',
@@ -214,6 +235,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   const [range, setRange] = useState<Range>(DEFAULT_RANGE)
   const [raw, setRaw] = useState<Data | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('tier')
+  const [mode, setMode] = useState<'general' | 'asignada'>('general') // métricas en general o cuando le tocó
   const [selId, setSelId] = useState<string | null>(null)
   // Clic en una fila → aísla a ese líder (su gente a cargo) en el mapa.
   const pickLeader = (id: string) => { const n = selId === id ? null : id; setSelId(n); onSelect?.(n) }
@@ -314,14 +336,13 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
       const keys = raw.memberRoleKeys.get(id) ?? new Set<string>()
       const isPP = keys.has(PASTOR_P), isPA = keys.has(PASTOR_A), isL = keys.has(LIDER), isPred = keys.has(PRED)
       const led = raw.memberLedTeams.get(id) ?? []
+      const teamNames = led.map((t) => raw.teamName.get(t) ?? 'equipo')
+      const teamsLabel = teamNames.length <= 2 ? teamNames.join(' y ') : `${teamNames[0]}, ${teamNames[1]} +${teamNames.length - 2}`
       let tier = 4, label = 'Predicador'
       if (isPP) { tier = 0; label = 'Pastor principal' }
       else if (isPA) { tier = 1; label = 'Pastor afiliado' }
-      else if (led.length) {
-        tier = 2
-        const names = led.map((t) => raw.teamName.get(t) ?? 'equipo')
-        label = 'Líder de ' + (names.length <= 2 ? names.join(' y ') : `${names[0]}, ${names[1]} +${names.length - 2}`)
-      } else if (isL) { tier = 3; label = 'Líder' }
+      else if (isL) { tier = 2; label = led.length ? `Líder de iglesia · lidera ${teamsLabel}` : 'Líder de iglesia' }
+      else if (led.length) { tier = 3; label = 'Líder de ' + teamsLabel }
 
       // Alcances SEGMENTADOS: un alcance por equipo que lidera (automático) + el de
       // iglesia (rebaño/pastor). Se evalúan por separado en el detalle; el total "a
@@ -356,24 +377,60 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
     if (!raw) return []
     const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
     const periods = new Set(rng.map((s) => bucketKey(s.at, range.unit)))
+    const churchN = raw.activeIds.size
+    // Participación de un grupo de personas sobre una lista de servicios: media de
+    // (presentes únicos ÷ tamaño) por periodo. General = todos los servicios;
+    // cuando le tocó = los servicios asignados a ese alcance.
+    const participation = (ids: Set<string>, svcList: Svc[]): number | null => {
+      if (!ids.size) return null
+      const byP = new Map<string, Set<string>>()
+      for (const s of svcList) { const pres = raw.attBySvc.get(s.id); if (!pres) continue; const k = bucketKey(s.at, range.unit); const set = byP.get(k) ?? new Set<string>(); for (const m of ids) if (pres.has(m)) set.add(m); byP.set(k, set) }
+      if (!byP.size) return null
+      let sum = 0; for (const set of byP.values()) sum += set.size / ids.size
+      return Math.round((sum / byP.size) * 100)
+    }
+    // Etiqueta del alcance de iglesia a partir de su audiencia.
+    const audLabel = (L: LeaderRow): string => {
+      const f = raw.flockByLeader.get(L.id)
+      if (!f || f.audience.all) return 'Toda la iglesia'
+      const parts: string[] = []
+      for (const k of f.audience.ageKeys) parts.push(raw.ranges.find((r) => r.key === k)?.name ?? k)
+      for (const t of f.audience.teamIds) parts.push(raw.teamName.get(t) ?? 'equipo')
+      for (const fl of f.audience.filters) parts.push(fl === 'masculino' ? 'hombres' : fl === 'femenino' ? 'mujeres' : fl === 'baptized' ? 'bautizados' : fl === 'unbaptized' ? 'no bautizados' : fl)
+      if (f.audience.roleIds.length) parts.push('por rol')
+      if (f.manual.length && !parts.length) return 'Ovejas asignadas'
+      return parts.length ? 'Ovejas: ' + parts.join(' · ') : 'Ovejas asignadas'
+    }
+
     return leaders.map((L) => {
+      // Individual del líder: general (asiste a la iglesia) y cuando le tocó (asiste
+      // a lo que dirige/sirve).
       const own = rng.filter((s) => s.scheduleId && L.scheduleIds.has(s.scheduleId))
       const ownPresent = own.filter((s) => raw.attBySvc.get(s.id)?.has(L.id)).length
       const asignada = own.length ? Math.round((ownPresent / own.length) * 100) : null
       const periodsAtt = new Set(rng.filter((s) => raw.attBySvc.get(s.id)?.has(L.id)).map((s) => bucketKey(s.at, range.unit)))
       const propia = periods.size ? Math.round((periodsAtt.size / periods.size) * 100) : null
-      let area: number | null = null
-      if (L.scope && L.scope.size) {
-        const byP = new Map<string, Set<string>>()
-        for (const s of rng) {
-          const pres = raw.attBySvc.get(s.id); if (!pres) continue
-          const k = bucketKey(s.at, range.unit); const set = byP.get(k) ?? new Set<string>()
-          for (const m of L.scope) if (pres.has(m)) set.add(m); byP.set(k, set)
+
+      // Alcances segmentados con participación general y asignada de su gente.
+      const alcances: Alc[] = L.scopes.map((sc) => {
+        const assigned = sc.kind === 'equipo'
+          ? rng.filter((s) => s.scheduleId && raw.scheduleTeams.get(s.scheduleId)?.has(sc.teamId!))
+          : rng.filter((s) => s.scheduleId && (raw.scheduleResponsible.get(s.scheduleId)?.has(L.id) || raw.schedulePred.get(s.scheduleId)?.has(L.id)))
+        return {
+          kind: sc.kind,
+          label: sc.kind === 'equipo' ? (raw.teamName.get(sc.teamId!) ?? 'Equipo') : audLabel(L),
+          size: sc.ids.size,
+          pct: churchN ? Math.round((sc.ids.size / churchN) * 100) : 0,
+          gen: participation(sc.ids, rng),
+          asig: participation(sc.ids, assigned),
         }
-        if (byP.size) { let sum = 0; for (const set of byP.values()) sum += set.size / L.scope.size; area = Math.round((sum / byP.size) * 100) }
-      }
+      })
+      const scopeN = L.scope ? L.scope.size : null
+      const unionGen = L.scope ? participation(L.scope, rng) : null
+      const unionAsig = L.scope ? participation(L.scope, own) : null
+      const unionPct = L.scope && churchN ? Math.round((L.scope.size / churchN) * 100) : 0
       const pred = L.isPred ? rng.filter((s) => s.scheduleId && L.predScheduleIds.has(s.scheduleId) && raw.attBySvc.get(s.id)?.has(L.id)).length : null
-      return { ...L, scopeN: L.scope ? L.scope.size : null, acts: L.scheduleIds.size, ownN: own.length, asignada, propia, area, pred }
+      return { ...L, scopeN, acts: L.scheduleIds.size, ownN: own.length, asignada, propia, area: unionGen, pred, alcances, unionPct, unionGen, unionAsig }
     })
   }, [leaders, raw, range])
 
@@ -390,14 +447,14 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   const weakest = accountable.length ? accountable.reduce((a, b) => (b.asignada! < a.asignada! ? b : a)) : null
   const strongest = accountable.length ? accountable.reduce((a, b) => (b.asignada! > a.asignada! ? b : a)) : null
 
-  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['asignada', '¿Aparece cuando le toca?'], ['scopeN', 'A cargo']]
+  const SORTS: [SortKey, string][] = [['tier', 'Jerarquía'], ['scopeN', 'A cargo']]
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
         <div>
           <h3 className="font-serif text-lg font-semibold text-charcoal">Líderes</h3>
-          <p className="text-sm text-graysage">Cada persona con rol es una cabeza de la iglesia. Lo esencial: <b>a cuánta gente cuida</b> y si <b>aparece cuando le toca</b>. Toca una fila para ver todo su detalle.</p>
+          <p className="text-sm text-graysage">Cada cabeza y su alcance. Compara su participación <b style={{ color: '#5CA27B' }}>individual</b> con la de <b style={{ color: '#B9A36B' }}>su gente</b>, en general o solo cuando le tocó. Toca una fila para el detalle.</p>
         </div>
         <RangeControl value={range} onChange={setRange} size="sm" />
       </div>
@@ -416,57 +473,77 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
             </Insight>
           )}
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-graysage">Ordenar:</span>
-            {SORTS.map(([k, lab]) => (
-              <button key={k} onClick={() => setSortKey(k)} className={`rounded-full px-2.5 py-1 font-medium transition ${sortKey === k ? 'bg-white text-charcoal shadow-sm ring-1 ring-black/5' : 'text-graysage hover:text-charcoal'}`}>{lab}</button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-graysage">Ordenar:</span>
+              {SORTS.map(([k, lab]) => (
+                <button key={k} onClick={() => setSortKey(k)} className={`rounded-full px-2.5 py-1 font-medium transition ${sortKey === k ? 'bg-white text-charcoal shadow-sm ring-1 ring-black/5' : 'text-graysage hover:text-charcoal'}`}>{lab}</button>
+              ))}
+            </div>
+            {/* Interruptor: métricas en general o solo cuando le tocó. */}
+            <div className="flex items-center gap-0.5 rounded-full bg-cream p-0.5">
+              {([['general', 'En general'], ['asignada', 'Cuando le tocó']] as const).map(([m, lab]) => (
+                <button key={m} onClick={() => setMode(m)} title={m === 'general' ? 'Participación en todos los servicios de la iglesia' : 'Participación solo en las actividades asignadas a cada quien'} className={`rounded-full px-2.5 py-1 font-medium transition ${mode === m ? 'bg-white text-charcoal shadow-sm ring-1 ring-black/5' : 'text-graysage hover:text-charcoal'}`}>{lab}</button>
+              ))}
+            </div>
           </div>
 
           <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-black/5">
-            <table className="w-full min-w-[460px] text-sm">
+            <table className="w-full min-w-[620px] text-sm">
               <thead>
                 <tr className="border-b border-black/5 text-xs text-graysage">
                   <th className="sticky left-0 z-10 bg-white px-4 py-2.5 text-left font-medium">Responsable</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Personas que lidera (su alcance). Si lidera varios grupos, es la suma.">A cargo</th>
-                  <th className="px-3 py-2.5 text-left font-medium" title="Con qué frecuencia aparece en los servicios que dirige o sirve.">¿Aparece cuando le toca?</th>
+                  <th className="px-3 py-2.5 text-right font-medium" title="Porcentaje de la congregación que representa su alcance (y el total de personas).">A cargo</th>
+                  <th className="px-3 py-2.5 text-left font-medium" style={{ color: '#5CA27B' }} title={mode === 'general' ? 'Asistencia del propio líder a la iglesia' : 'Asistencia del líder a lo que dirige o sirve'}>Él</th>
+                  <th className="px-3 py-2.5 text-left font-medium" style={{ color: '#B9A36B' }} title={mode === 'general' ? 'Participación de su gente en todos los servicios' : 'Asistencia de su gente a las actividades asignadas a ese alcance'}>Su gente</th>
                 </tr>
               </thead>
               <tbody>
                 {sorted.map((r, i) => {
                   const groupHdr = sortKey === 'tier' && (i === 0 || groupLabel(sorted[i - 1].tier) !== groupLabel(r.tier))
+                  const el = mode === 'general' ? r.propia : r.asignada
+                  const multi = r.alcances.length > 1
+                  const geneOf = (a: Alc) => (mode === 'general' ? a.gen : a.asig)
+                  const sel = selId === r.id
+                  const nameCell = (
+                    <td className={`sticky left-0 z-10 px-4 py-2.5 ${sel ? 'bg-sage-light' : 'bg-white'}`}>
+                      <div className="flex items-center gap-1.5 font-medium text-charcoal">
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entityColor(r.id) }} title="Color en el mapa" />
+                        {r.name}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 text-xs text-graysage">
+                        <span>{r.label}</span>
+                        {r.pred != null && r.pred > 0 && <span className="rounded-full bg-sage-light px-1.5 py-0.5 text-[0.65rem] font-medium text-sage-dark">{r.pred} predic.</span>}
+                        {r.badges.map((b) => <span key={b} className="rounded-full bg-cream px-1.5 py-0.5 text-[0.65rem]">{b}</span>)}
+                      </div>
+                    </td>
+                  )
+                  const aCargo = r.scopeN != null
+                    ? <span className="tabular-nums text-charcoal">{r.unionPct}% <span className="text-graysage/50">· {r.scopeN}</span></span>
+                    : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>
                   return (
                     <Fragment key={r.id}>
-                      {groupHdr && <tr><td colSpan={3} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
-                      <tr onClick={() => pickLeader(r.id)} className={`cursor-pointer border-b border-black/5 last:border-0 ${selId === r.id ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
-                        <td className={`sticky left-0 z-10 px-4 py-2.5 ${selId === r.id ? 'bg-sage-light' : 'bg-white'}`}>
-                          <div className="flex items-center gap-1.5 font-medium text-charcoal">
-                            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entityColor(r.id) }} title="Color en el mapa" />
-                            {r.name}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1 text-xs text-graysage">
-                            <span>{r.label}</span>
-                            {r.pred != null && r.pred > 0 && <span className="rounded-full bg-sage-light px-1.5 py-0.5 text-[0.65rem] font-medium text-sage-dark">{r.pred} predic.</span>}
-                            {r.badges.map((b) => <span key={b} className="rounded-full bg-cream px-1.5 py-0.5 text-[0.65rem]">{b}</span>)}
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-charcoal">
-                          {r.scopeN != null ? r.scopeN : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {r.asignada == null ? (
-                            <span className="text-xs text-graysage/50">Sin actividades que dirija</span>
-                          ) : (
-                            <div className="flex items-center gap-2">
-                              <span className="relative h-2.5 w-24 shrink-0 overflow-hidden rounded-full bg-cream">
-                                <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${r.asignada}%`, backgroundColor: sev(r.asignada) }} />
-                              </span>
-                              <span className="w-9 shrink-0 text-right font-semibold tabular-nums" style={{ color: sev(r.asignada) }}>{r.asignada}%</span>
-                              <span className="text-xs font-medium" style={{ color: sev(r.asignada) }}>{word(r.asignada)}</span>
-                            </div>
-                          )}
-                        </td>
+                      {groupHdr && <tr><td colSpan={4} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
+                      <tr onClick={() => pickLeader(r.id)} className={`cursor-pointer ${multi ? '' : 'border-b border-black/5 last:border-0'} ${sel ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
+                        {nameCell}
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right">{aCargo}</td>
+                        <td className="px-3 py-2.5"><Bar v={el} /></td>
+                        <td className="px-3 py-2.5">{multi ? <span className="text-[0.7rem] text-graysage/50">por alcance ↓</span> : <Bar v={r.alcances[0] ? geneOf(r.alcances[0]) : null} />}</td>
                       </tr>
+                      {multi && r.alcances.map((a, j) => (
+                        <tr key={j} onClick={() => pickLeader(r.id)} className={`cursor-pointer ${j === r.alcances.length - 1 ? 'border-b border-black/5 last:border-0' : ''} ${sel ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
+                          <td className={`sticky left-0 z-10 px-4 py-1.5 ${sel ? 'bg-sage-light' : 'bg-white'}`}>
+                            <div className="flex items-center gap-1.5 pl-5 text-xs text-graysage">
+                              <span className="text-graysage/40">↳</span>
+                              <span className={`rounded-full px-1.5 py-0.5 text-[0.6rem] font-medium ${a.kind === 'equipo' ? 'bg-clay/10 text-clay' : 'bg-sage-light text-sage-dark'}`}>{a.kind === 'equipo' ? 'Equipo' : 'Iglesia'}</span>
+                              <span className="truncate text-charcoal" title={a.label}>{a.label}</span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-graysage">{a.pct}% <span className="text-graysage/50">· {a.size}</span></td>
+                          <td className="px-3 py-1.5"></td>
+                          <td className="px-3 py-1.5"><Bar v={geneOf(a)} /></td>
+                        </tr>
+                      ))}
                     </Fragment>
                   )
                 })}
@@ -478,7 +555,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
             ? <LeaderDetail row={selRow} raw={raw} range={range} churchTotal={churchTotal} />
             : <p className="text-center text-xs text-graysage/60">Toca una fila para ver el detalle individual de esa cabeza (y aislar su gente en el mapa).</p>}
 
-          <p className="text-xs text-graysage/70"><b>¿Aparece cuando le toca?</b> = de los servicios que dirige o sirve, en cuántos estuvo presente. Toca una fila para ver su asistencia general, el desempeño de su área y sus actividades. <span title="pendiente de asignar">“—”</span> = alcance sin asignar.</p>
+          <p className="text-xs text-graysage/70"><b>A cargo</b> = % de la iglesia que representa su alcance. <b style={{ color: '#5CA27B' }}>Él</b> = su participación individual · <b style={{ color: '#B9A36B' }}>Su gente</b> = la de su alcance. <b>En general</b> = todos los servicios; <b>Cuando le tocó</b> = solo las actividades asignadas. Toca una fila para el detalle. <span title="pendiente de asignar">“—”</span> = sin alcance asignado.</p>
         </>
       )}
     </div>
