@@ -25,6 +25,7 @@ import {
   type AgeRangeDef,
 } from '../lib/member'
 import AudiencePicker from '../components/AudiencePicker'
+import MemberLeaderRatings from '../components/MemberLeaderRatings'
 import { audienceFilterLabel, audienceIsEmpty } from '../lib/activity'
 import { EMPTY_FLOCK, FLOCK_ROLE_KEYS, flockMemberIds, loadFlock, saveFlock, type Flock, type FlockMember } from '../lib/flock'
 
@@ -631,6 +632,8 @@ export default function MemberProfile() {
                 </div>
               </div>
             )}
+
+            {id && membership && <MemberLeaderRatings memberId={id} churchId={membership.churchId} />}
 
             {/* Dependientes a cargo de este miembro */}
             <div className="rounded-2xl border border-clay-light/40 bg-white p-6">

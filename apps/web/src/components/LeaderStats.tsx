@@ -7,6 +7,7 @@ import { readAgeRanges, type AgeRangeDef } from '../lib/member'
 import Insight from './Insight'
 import RangeControl, { DEFAULT_RANGE, bucketKey, bucketLabel, cutoff, type Range } from './RangeControl'
 import { entityColor } from '../lib/mapColors'
+import { aggregate, ratingColor, type RatingAgg } from '../lib/rating'
 
 // Sección LÍDERES. Los roles son las CABEZAS de la iglesia: toda persona con un
 // rol (pastor principal/afiliado, líder general, líder de equipo, predicador) se
@@ -60,7 +61,9 @@ interface Data {
   ranges: AgeRangeDef[]
   universe: FlockMember[]
   flockByLeader: Map<string, Flock>
+  ratings: RatingRow[]
 }
+interface RatingRow { leader_id: string; member_id: string; week: string; cuidado: number | null; crecimiento: number | null; comment: string | null }
 interface LeaderRow {
   id: string; name: string; label: string; badges: string[]; tier: number
   scope: Set<string> | null; scopeKind: 'congregacion' | 'equipo' | 'pendiente' | 'predicador' | 'rebaño'
@@ -68,7 +71,7 @@ interface LeaderRow {
   scheduleIds: Set<string>; predScheduleIds: Set<string>; isPred: boolean
 }
 type SortKey = 'tier' | 'scopeN' | 'acts' | 'propia' | 'asignada' | 'area'
-type RowC = LeaderRow & { scopeN: number | null; acts: number; ownN: number; asignada: number | null; propia: number | null; area: number | null; pred: number | null; alcances: Alc[]; unionPct: number; unionGen: number | null; unionAsig: number | null }
+type RowC = LeaderRow & { scopeN: number | null; acts: number; ownN: number; asignada: number | null; propia: number | null; area: number | null; pred: number | null; alcances: Alc[]; unionPct: number; unionGen: number | null; unionAsig: number | null; rating: RatingAgg }
 
 const SCOPE_LABEL: Record<LeaderRow['scopeKind'], string> = {
   congregacion: 'Toda la congregación', equipo: 'Su(s) equipo(s)', rebaño: 'Rebaño asignado', pendiente: 'Sin asignar', predicador: 'Predicación',
@@ -159,6 +162,14 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
     return row.scopes.map((s) => ({ kind: s.kind, label: s.kind === 'equipo' ? (raw.teamName.get(s.teamId!) ?? 'Equipo') : 'Ovejas de iglesia', n: s.ids.size, area: areaOf(s.ids) }))
   }, [raw, range, row])
 
+  // Valoración de su gente en el rango: promedios por dimensión + comentarios.
+  const rate = useMemo(() => {
+    const cut = cutoff(range).getTime()
+    const rs = raw.ratings.filter((r) => r.leader_id === row.id && new Date(r.week + 'T00:00').getTime() >= cut)
+    const comments = rs.filter((r) => r.comment && r.comment.trim()).map((r) => ({ who: raw.memberName.get(r.member_id) ?? 'Alguien', text: r.comment as string }))
+    return { agg: aggregate(rs), comments }
+  }, [raw, range, row])
+
   return (
     <div className="rounded-2xl bg-white p-4 ring-1 ring-sage/25">
       <div className="flex items-start justify-between gap-3">
@@ -227,6 +238,32 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
           <p className="mt-1.5 text-[0.65rem] leading-snug text-graysage/70">El % es el desempeño del área de cada alcance (participación semanal de esa gente). Arriba, "Participación del grupo" resume todos juntos.</p>
         </div>
       )}
+
+      {/* Valoración de su gente (1–5): cómo lo califican quienes cuida. */}
+      <div className="mt-4 border-t border-black/5 pt-3">
+        <p className="mb-2 text-[0.7rem] font-medium text-graysage">Cómo lo valora su gente {rate.agg.raters > 0 && <span className="text-graysage/60">· {rate.agg.raters} {rate.agg.raters === 1 ? 'persona' : 'personas'}</span>}</p>
+        {rate.agg.raters === 0 ? (
+          <p className="text-xs text-graysage/60">Aún sin valoraciones en este rango.</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {([['Cuidado', rate.agg.cuidado], ['Crecimiento', rate.agg.crecimiento], ['General', rate.agg.overall]] as const).map(([lab, v]) => (
+                <div key={lab} className="rounded-xl bg-cream/70 px-3 py-2">
+                  <p className="text-[0.65rem] text-graysage">{lab}</p>
+                  <p className="font-serif text-lg font-semibold tabular-nums" style={{ color: ratingColor(v) }}>{v ?? '·'}<span className="text-xs text-graysage/50"> /5</span></p>
+                </div>
+              ))}
+            </div>
+            {rate.comments.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {rate.comments.slice(0, 3).map((c, i) => (
+                  <p key={i} className="text-xs text-graysage"><span className="text-charcoal">{c.who}:</span> “{c.text}”</p>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -243,7 +280,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const [memRes, mrRes, roleRes, teamRes, mtRes, schRes, stRes, svcRes, flockRes, churchRes] = await Promise.all([
+      const [memRes, mrRes, roleRes, teamRes, mtRes, schRes, stRes, svcRes, flockRes, churchRes, ratRes] = await Promise.all([
         supabase.from('members').select('id, full_name, status, sex, is_baptized, birth_date, age_group'),
         supabase.from('member_roles').select('member_id, role_id'),
         supabase.from('roles').select('id, key'),
@@ -254,6 +291,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
         supabase.from('service_attendance').select('service_id, starts_at, schedule_id'),
         supabase.from('leader_flock').select('member_id, audience, manual_member_ids'),
         supabase.from('churches').select('settings').eq('id', churchId).maybeSingle(),
+        supabase.from('leader_rating').select('leader_id, member_id, week, cuidado, crecimiento, comment'),
       ])
       const att = await fetchAll<{ member_id: string; service_id: string }>(() => supabase.from('attendance').select('member_id, service_id'))
       if (!alive) return
@@ -320,7 +358,8 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
         flockByLeader.set(r.member_id, { audience: readAudience(r.audience), manual: r.manual_member_ids ?? [] })
       }
 
-      setRaw({ activeIds, memberName, memberRoleKeys, teamName, teamMembers, memberLedTeams, scheduleResponsible, schedulePred, scheduleTeams, scheduleName, svcs, attBySvc, ranges, universe, flockByLeader })
+      const ratings = (ratRes.data ?? []) as RatingRow[]
+      setRaw({ activeIds, memberName, memberRoleKeys, teamName, teamMembers, memberLedTeams, scheduleResponsible, schedulePred, scheduleTeams, scheduleName, svcs, attBySvc, ranges, universe, flockByLeader, ratings })
     })()
     return () => { alive = false }
   }, [churchId])
@@ -378,6 +417,10 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
     const rng = raw.svcs.filter((s) => s.at >= cutoff(range))
     const periods = new Set(rng.map((s) => bucketKey(s.at, range.unit)))
     const churchN = raw.activeIds.size
+    // Valoraciones del rango, agrupadas por líder.
+    const cut = cutoff(range).getTime()
+    const ratByLeader = new Map<string, RatingRow[]>()
+    for (const r of raw.ratings) { if (new Date(r.week + 'T00:00').getTime() < cut) continue; const a = ratByLeader.get(r.leader_id) ?? []; a.push(r); ratByLeader.set(r.leader_id, a) }
     // Participación de un grupo de personas sobre una lista de servicios: media de
     // (presentes únicos ÷ tamaño) por periodo. General = todos los servicios;
     // cuando le tocó = los servicios asignados a ese alcance.
@@ -430,7 +473,8 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
       const unionAsig = L.scope ? participation(L.scope, own) : null
       const unionPct = L.scope && churchN ? Math.round((L.scope.size / churchN) * 100) : 0
       const pred = L.isPred ? rng.filter((s) => s.scheduleId && L.predScheduleIds.has(s.scheduleId) && raw.attBySvc.get(s.id)?.has(L.id)).length : null
-      return { ...L, scopeN, acts: L.scheduleIds.size, ownN: own.length, asignada, propia, area: unionGen, pred, alcances, unionPct, unionGen, unionAsig }
+      const rating = aggregate(ratByLeader.get(L.id) ?? [])
+      return { ...L, scopeN, acts: L.scheduleIds.size, ownN: own.length, asignada, propia, area: unionGen, pred, alcances, unionPct, unionGen, unionAsig, rating }
     })
   }, [leaders, raw, range])
 
@@ -489,13 +533,14 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
           </div>
 
           <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-black/5">
-            <table className="w-full min-w-[620px] text-sm">
+            <table className="w-full min-w-[740px] text-sm">
               <thead>
                 <tr className="border-b border-black/5 text-xs text-graysage">
                   <th className="sticky left-0 z-10 bg-white px-4 py-2.5 text-left font-medium">Responsable</th>
                   <th className="px-3 py-2.5 text-right font-medium" title="Porcentaje de la congregación que representa su alcance (y el total de personas).">A cargo</th>
                   <th className="px-3 py-2.5 text-left font-medium" style={{ color: '#5CA27B' }} title={mode === 'general' ? 'Asistencia del propio líder a la iglesia' : 'Asistencia del líder a lo que dirige o sirve'}>Él</th>
                   <th className="px-3 py-2.5 text-left font-medium" style={{ color: '#B9A36B' }} title={mode === 'general' ? 'Participación de su gente en todos los servicios' : 'Asistencia de su gente a las actividades asignadas a ese alcance'}>Su gente</th>
+                  <th className="px-3 py-2.5 text-left font-medium" title="Cómo lo valora su gente (1–5): promedio de cuidado y crecimiento.">Valoración</th>
                 </tr>
               </thead>
               <tbody>
@@ -523,12 +568,21 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
                     : <span className="text-graysage/50" title={r.scopeKind === 'pendiente' ? 'Sin personas asignadas todavía' : 'No aplica a este rol'}>{r.scopeKind === 'pendiente' ? '—' : '·'}</span>
                   return (
                     <Fragment key={r.id}>
-                      {groupHdr && <tr><td colSpan={4} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
+                      {groupHdr && <tr><td colSpan={5} className="bg-cream/50 px-4 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-graysage">{groupLabel(r.tier)}</td></tr>}
                       <tr onClick={() => pickLeader(r.id)} className={`cursor-pointer ${multi ? '' : 'border-b border-black/5 last:border-0'} ${sel ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
                         {nameCell}
                         <td className="whitespace-nowrap px-3 py-2.5 text-right">{aCargo}</td>
                         <td className="px-3 py-2.5"><Bar v={el} /></td>
                         <td className="px-3 py-2.5">{multi ? <span className="text-[0.7rem] text-graysage/50">por alcance ↓</span> : <Bar v={r.alcances[0] ? geneOf(r.alcances[0]) : null} />}</td>
+                        <td className="px-3 py-2.5">
+                          {r.rating.raters > 0
+                            ? <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs" title={`Cuidado ${r.rating.cuidado ?? '–'} · Crecimiento ${r.rating.crecimiento ?? '–'} · ${r.rating.raters} ${r.rating.raters === 1 ? 'persona' : 'personas'}`}>
+                                <span className="font-semibold tabular-nums" style={{ color: ratingColor(r.rating.overall) }}>{r.rating.overall}</span>
+                                <span style={{ color: '#E0A83D' }}>★</span>
+                                <span className="text-graysage/50">· {r.rating.raters}</span>
+                              </span>
+                            : <span className="text-xs text-graysage/40">—</span>}
+                        </td>
                       </tr>
                       {multi && r.alcances.map((a, j) => (
                         <tr key={j} onClick={() => pickLeader(r.id)} className={`cursor-pointer ${j === r.alcances.length - 1 ? 'border-b border-black/5 last:border-0' : ''} ${sel ? 'bg-sage-light/40' : 'hover:bg-cream/50'}`}>
@@ -542,6 +596,7 @@ export default function LeaderStats({ churchId, onSelect }: { churchId: string; 
                           <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-graysage">{a.pct}% <span className="text-graysage/50">· {a.size}</span></td>
                           <td className="px-3 py-1.5"></td>
                           <td className="px-3 py-1.5"><Bar v={geneOf(a)} /></td>
+                          <td className="px-3 py-1.5"></td>
                         </tr>
                       ))}
                     </Fragment>

@@ -12,6 +12,31 @@ export type Database = {
   __InternalSupabase: {
     PostgrestVersion: "14.15"
   }
+  graphql_public: {
+    Tables: {
+      [_ in never]: never
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      graphql: {
+        Args: {
+          extensions?: Json
+          operationName?: string
+          query?: string
+          variables?: Json
+        }
+        Returns: Json
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
   public: {
     Tables: {
       activity_schedules: {
@@ -590,6 +615,103 @@ export type Database = {
             foreignKeyName: "leader_flock_member_id_fkey"
             columns: ["member_id"]
             isOneToOne: true
+            referencedRelation: "members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      leader_rating: {
+        Row: {
+          church_id: string
+          comment: string | null
+          crecimiento: number | null
+          cuidado: number | null
+          leader_id: string
+          member_id: string
+          updated_at: string
+          week: string
+        }
+        Insert: {
+          church_id: string
+          comment?: string | null
+          crecimiento?: number | null
+          cuidado?: number | null
+          leader_id: string
+          member_id: string
+          updated_at?: string
+          week: string
+        }
+        Update: {
+          church_id?: string
+          comment?: string | null
+          crecimiento?: number | null
+          cuidado?: number | null
+          leader_id?: string
+          member_id?: string
+          updated_at?: string
+          week?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "leader_rating_church_id_fkey"
+            columns: ["church_id"]
+            isOneToOne: false
+            referencedRelation: "church_dashboard"
+            referencedColumns: ["church_id"]
+          },
+          {
+            foreignKeyName: "leader_rating_church_id_fkey"
+            columns: ["church_id"]
+            isOneToOne: false
+            referencedRelation: "church_metrics"
+            referencedColumns: ["church_id"]
+          },
+          {
+            foreignKeyName: "leader_rating_church_id_fkey"
+            columns: ["church_id"]
+            isOneToOne: false
+            referencedRelation: "churches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "leader_rating_leader_id_fkey"
+            columns: ["leader_id"]
+            isOneToOne: false
+            referencedRelation: "member_attendance"
+            referencedColumns: ["member_id"]
+          },
+          {
+            foreignKeyName: "leader_rating_leader_id_fkey"
+            columns: ["leader_id"]
+            isOneToOne: false
+            referencedRelation: "member_details"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "leader_rating_leader_id_fkey"
+            columns: ["leader_id"]
+            isOneToOne: false
+            referencedRelation: "members"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "leader_rating_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "member_attendance"
+            referencedColumns: ["member_id"]
+          },
+          {
+            foreignKeyName: "leader_rating_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "member_details"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "leader_rating_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
             referencedRelation: "members"
             referencedColumns: ["id"]
           },
@@ -2644,6 +2766,9 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
+  graphql_public: {
+    Enums: {},
+  },
   public: {
     Enums: {},
   },
