@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { supabase } from '../lib/supabase'
+import { supabase, fetchAll } from '../lib/supabase'
 import { ageFromBirth, displayAgeRange, readAgeRanges, DEFAULT_AGE_RANGES, type AgeRangeDef } from '../lib/member'
 import { BAPTIZED, NOT_BAPTIZED, SEX_MALE, SEX_FEMALE } from '../lib/mapColors'
 import Insight from './Insight'
@@ -34,6 +34,19 @@ interface Item { label: string; value: number; color?: string }
 const counted = (s: string) => s !== 'archived' && s !== 'cambio_membresia'
 
 const C = { green: '#5CA27B', gold: '#B9A36B', gray: '#9A9C97', grayL: '#CFD0CC' }
+
+// Lunes de la semana (clave para contar semanas distintas asistidas).
+const mondayKey = (d: Date) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}` }
+// Clasificación por CONSTANCIA de asistencia (semanas asistidas en 8 semanas +
+// última asistencia). Del más al menos constante.
+const TIERS: { key: string; label: string; color: string }[] = [
+  { key: 'nucleo', label: 'Núcleo', color: '#2f7d53' },
+  { key: 'frecuente', label: 'Frecuente', color: '#5CA27B' },
+  { key: 'regular', label: 'Regular', color: '#B9A36B' },
+  { key: 'esporadico', label: 'Esporádico', color: '#C2919E' },
+  { key: 'inactivo', label: 'Inactivo (+60 d)', color: '#9A9C97' },
+  { key: 'sinreg', label: 'Sin registro', color: '#CFD0CC' },
+]
 
 // Barra apilada (partes de un todo) + leyenda con conteo y %.
 function Stacked({ parts, total }: { parts: Item[]; total: number }) {
@@ -108,6 +121,7 @@ export default function MembersOverview({ churchId, onMapView }: { churchId: str
   const [members, setMembers] = useState<M[] | null>(null)
   const [ageRanges, setAgeRanges] = useState<AgeRangeDef[]>(DEFAULT_AGE_RANGES)
   const [attMap, setAttMap] = useState<Map<string, string | null>>(new Map())
+  const [freqMap, setFreqMap] = useState<Map<string, number>>(new Map())
   const [minBaptAge, setMinBaptAge] = useState(12)
   const [selected, setSelected] = useState<string | null>(null)
   useEffect(() => {
@@ -119,15 +133,25 @@ export default function MembersOverview({ churchId, onMapView }: { churchId: str
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const [membersRes, churchRes, attRes] = await Promise.all([
+      const [membersRes, churchRes, attRes, svcRes] = await Promise.all([
         supabase.from('members').select('id, status, sex, is_baptized, birth_date, age_group, member_roles(role_id), member_teams(team_id)'),
         supabase.from('churches').select('settings').eq('id', churchId).maybeSingle(),
         supabase.from('member_attendance').select('member_id, last_attended'),
+        supabase.from('services').select('id, starts_at').eq('church_id', churchId),
       ])
+      const attRecords = await fetchAll<{ member_id: string; service_id: string }>(() => supabase.from('attendance').select('member_id, service_id'))
       if (!alive) return
       setAgeRanges(readAgeRanges(churchRes.data?.settings))
       setMinBaptAge((churchRes.data?.settings as { min_baptism_age?: number } | null)?.min_baptism_age ?? 12)
       setAttMap(new Map(((attRes.data ?? []) as { member_id: string; last_attended: string | null }[]).map((r) => [r.member_id, r.last_attended])))
+      // Semanas distintas asistidas en las últimas 8 semanas, por miembro.
+      const cut8 = Date.now() - 56 * 86400000
+      const svcWeek = new Map<string, string>()
+      for (const s of (svcRes.data ?? []) as { id: string; starts_at: string | null }[]) { if (!s.starts_at) continue; const d = new Date(s.starts_at); if (d.getTime() >= cut8) svcWeek.set(s.id, mondayKey(d)) }
+      const weeks = new Map<string, Set<string>>()
+      for (const a of attRecords) { const wk = svcWeek.get(a.service_id); if (!wk) continue; const s = weeks.get(a.member_id) ?? new Set<string>(); s.add(wk); weeks.set(a.member_id, s) }
+      const freq = new Map<string, number>(); for (const [mid, s] of weeks) freq.set(mid, s.size)
+      setFreqMap(freq)
       setMembers(
         ((membersRes.data ?? []) as unknown as RawMember[]).map((m) => ({
           id: m.id,
@@ -176,21 +200,25 @@ export default function MembersOverview({ churchId, onMapView }: { churchId: str
     ]
 
     const nowMs = Date.now()
-    let attActive = 0, attInactive = 0, attNever = 0
+    // Clasificación por constancia: núcleo/frecuente/regular/esporádico/inactivo/sin registro.
+    const tierCount: Record<string, number> = { nucleo: 0, frecuente: 0, regular: 0, esporadico: 0, inactivo: 0, sinreg: 0 }
+    let attActive = 0
     for (const m of list) {
       const la = attMap.get(m.id)
-      if (!la) attNever++
-      else if ((nowMs - new Date(la).getTime()) / 86400000 <= 60) attActive++
-      else attInactive++
+      let tier: string
+      if (!la) tier = 'sinreg'
+      else if ((nowMs - new Date(la).getTime()) / 86400000 > 60) tier = 'inactivo'
+      else {
+        attActive++
+        const w = freqMap.get(m.id) ?? 0
+        tier = w >= 6 ? 'nucleo' : w >= 4 ? 'frecuente' : w >= 2 ? 'regular' : 'esporadico'
+      }
+      tierCount[tier]++
     }
-    const byAttendance: Item[] = [
-      { label: 'Activos (≤60 d)', value: attActive, color: C.green },
-      { label: 'Sin asistir (+60 d)', value: attInactive, color: C.gold },
-      { label: 'Sin registro', value: attNever, color: C.grayL },
-    ]
+    const byTier: Item[] = TIERS.map((t) => ({ label: t.label, value: tierCount[t.key], color: t.color })).filter((x) => x.value > 0)
 
-    return { total, baptized, baptism, sex, byAge, byAttendance, byVinculo, serves, attActive }
-  }, [members, ageRanges, attMap, minBaptAge])
+    return { total, baptized, baptism, sex, byAge, byTier, byVinculo, serves, attActive }
+  }, [members, ageRanges, attMap, freqMap, minBaptAge])
 
   if (members === null) {
     return <p className="py-8 text-center text-sm text-graysage">Cargando personas…</p>
@@ -215,7 +243,7 @@ export default function MembersOverview({ churchId, onMapView }: { churchId: str
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
         {([
-          { id: 'asistencia', title: 'Asistencia (60 d)', tint: 'bg-sage-light/45', span: 'md:col-span-3', hint: 'Activo = asistió en los últimos 60 días', body: <Stacked parts={seg.byAttendance} total={seg.total} /> },
+          { id: 'asistencia', title: 'Constancia de asistencia', tint: 'bg-sage-light/45', span: 'md:col-span-3', hint: 'Por semanas asistidas (8 sem) · inactivo = +60 d sin asistir', body: <Bars items={seg.byTier} accent={C.green} empty="Sin asistencia registrada" /> },
           { id: 'vinculo', title: 'Vínculo', tint: 'bg-sage-light/45', span: 'md:col-span-3', hint: `${seg.serves} sirven · ${seg.total - seg.serves} solo asisten`, body: <Stacked parts={seg.byVinculo} total={seg.total} /> },
           { id: 'bautismo', title: 'Bautismo', tint: 'bg-white', span: 'md:col-span-2', hint: `Edad mínima: ${minBaptAge} años`, body: <Stacked parts={seg.baptism} total={seg.total} /> },
           { id: 'genero', title: 'Género', tint: 'bg-white', span: 'md:col-span-2', body: <Stacked parts={seg.sex} total={seg.total} /> },
