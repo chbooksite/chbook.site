@@ -30,6 +30,22 @@ const groupLabel = (tier: number) => (tier <= 1 ? 'Funciones pastorales' : tier 
 // los servicios) y CUANDO LE TOCÓ (las actividades asignadas a ese alcance).
 interface Alc { kind: 'equipo' | 'iglesia'; label: string; size: number; pct: number; gen: number | null; asig: number | null }
 
+// Mini-tendencia semanal de la valoración (1–5).
+function Sparkline({ pts }: { pts: number[] }) {
+  if (pts.length < 2) return null
+  const w = 112, h = 26
+  const x = (i: number) => (i / (pts.length - 1)) * w
+  const y = (v: number) => h - ((v - 1) / 4) * h
+  const d = pts.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ')
+  const last = pts[pts.length - 1]
+  return (
+    <svg viewBox={`-2 -2 ${w + 4} ${h + 4}`} className="h-7 w-28" aria-hidden>
+      <path d={d} fill="none" stroke={ratingColor(last)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={x(pts.length - 1)} cy={y(last)} r="2.5" fill={ratingColor(last)} />
+    </svg>
+  )
+}
+
 // Barra de participación: % coloreado por nivel + palabra plana.
 function Bar({ v }: { v: number | null }) {
   if (v == null) return <span className="text-xs text-graysage/40">·</span>
@@ -162,12 +178,16 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
     return row.scopes.map((s) => ({ kind: s.kind, label: s.kind === 'equipo' ? (raw.teamName.get(s.teamId!) ?? 'Equipo') : 'Ovejas de iglesia', n: s.ids.size, area: areaOf(s.ids) }))
   }, [raw, range, row])
 
-  // Valoración de su gente en el rango: promedios por dimensión + comentarios.
+  // Valoración de su gente en el rango: promedios por dimensión + comentarios +
+  // tendencia semanal (promedio general por semana).
   const rate = useMemo(() => {
     const cut = cutoff(range).getTime()
     const rs = raw.ratings.filter((r) => r.leader_id === row.id && new Date(r.week + 'T00:00').getTime() >= cut)
     const comments = rs.filter((r) => r.comment && r.comment.trim()).map((r) => ({ who: raw.memberName.get(r.member_id) ?? 'Alguien', text: r.comment as string }))
-    return { agg: aggregate(rs), comments }
+    const wmap = new Map<string, typeof rs>()
+    for (const r of rs) { const a = wmap.get(r.week) ?? []; a.push(r); wmap.set(r.week, a) }
+    const weekly = [...wmap.keys()].sort().map((w) => aggregate(wmap.get(w)!).overall).filter((v): v is number => v != null)
+    return { agg: aggregate(rs), comments, weekly }
   }, [raw, range, row])
 
   return (
@@ -246,13 +266,19 @@ function LeaderDetail({ row, raw, range, churchTotal }: { row: RowC; raw: Data; 
           <p className="text-xs text-graysage/60">Aún sin valoraciones en este rango.</p>
         ) : (
           <>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {([['Cuidado', rate.agg.cuidado], ['Crecimiento', rate.agg.crecimiento], ['General', rate.agg.overall]] as const).map(([lab, v]) => (
                 <div key={lab} className="rounded-xl bg-cream/70 px-3 py-2">
                   <p className="text-[0.65rem] text-graysage">{lab}</p>
                   <p className="font-serif text-lg font-semibold tabular-nums" style={{ color: ratingColor(v) }}>{v ?? '·'}<span className="text-xs text-graysage/50"> /5</span></p>
                 </div>
               ))}
+              {rate.weekly.length >= 2 && (
+                <div className="rounded-xl bg-cream/70 px-3 py-2">
+                  <p className="text-[0.65rem] text-graysage">Tendencia semanal</p>
+                  <Sparkline pts={rate.weekly} />
+                </div>
+              )}
             </div>
             {rate.comments.length > 0 && (
               <div className="mt-2 space-y-1">
