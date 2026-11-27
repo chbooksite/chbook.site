@@ -4,6 +4,7 @@ import { supabase, fetchAll } from '../lib/supabase'
 import Insight from './Insight'
 import RangeControl, { DEFAULT_RANGE, bucketKey, bucketLabel, cutoff, type Range } from './RangeControl'
 import { entityColor } from '../lib/mapColors'
+import { aggregate, ratingColor, type RatingAgg } from '../lib/rating'
 
 // Sección EQUIPOS. Evalúa cada equipo por la PRESENCIA de sus integrantes en los
 // encuentros, NORMALIZADA por el tamaño del grupo (presentes ÷ integrantes), para
@@ -15,7 +16,8 @@ const GREEN = '#5CA27B'
 const EMPTY = new Set<string>()
 
 interface Svc { id: string; at: Date; scheduleId: string | null }
-interface Data { teams: { id: string; name: string }[]; teamMembers: Map<string, Set<string>>; scheduleTeams: Map<string, Set<string>>; svcs: Svc[]; attBySvc: Map<string, Set<string>>; total: number }
+interface RatingRow { leader_id: string; member_id: string; week: string; cuidado: number | null; crecimiento: number | null; comment: string | null }
+interface Data { teams: { id: string; name: string }[]; teamMembers: Map<string, Set<string>>; teamLeaders: Map<string, Set<string>>; scheduleTeams: Map<string, Set<string>>; svcs: Svc[]; attBySvc: Map<string, Set<string>>; total: number; ratings: RatingRow[] }
 
 function LineTrend({ points }: { points: { label: string; value: number }[] }) {
   if (points.length < 2) return <p className="py-6 text-center text-xs text-graysage/60">Pocos datos en este rango para la tendencia.</p>
@@ -43,18 +45,23 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const [teamRes, mtRes, stRes, svcRes, memRes] = await Promise.all([
+      const [teamRes, mtRes, stRes, svcRes, memRes, ratRes] = await Promise.all([
         supabase.from('teams').select('id, name').order('name'),
-        supabase.from('member_teams').select('member_id, team_id'),
+        supabase.from('member_teams').select('member_id, team_id, is_leader'),
         supabase.from('schedule_teams').select('schedule_id, team_id'),
         supabase.from('service_attendance').select('service_id, starts_at, schedule_id'),
         supabase.from('members').select('status'),
+        supabase.from('leader_rating').select('leader_id, member_id, week, cuidado, crecimiento, comment'),
       ])
       const att = await fetchAll<{ member_id: string; service_id: string }>(() => supabase.from('attendance').select('member_id, service_id'))
       if (!alive) return
       const total = ((memRes.data ?? []) as { status: string }[]).filter((m) => m.status !== 'archived' && m.status !== 'cambio_membresia').length
       const teamMembers = new Map<string, Set<string>>()
-      for (const r of (mtRes.data ?? []) as { member_id: string; team_id: string }[]) { const s = teamMembers.get(r.team_id) ?? new Set<string>(); s.add(r.member_id); teamMembers.set(r.team_id, s) }
+      const teamLeaders = new Map<string, Set<string>>()
+      for (const r of (mtRes.data ?? []) as { member_id: string; team_id: string; is_leader: boolean }[]) {
+        const s = teamMembers.get(r.team_id) ?? new Set<string>(); s.add(r.member_id); teamMembers.set(r.team_id, s)
+        if (r.is_leader) { const l = teamLeaders.get(r.team_id) ?? new Set<string>(); l.add(r.member_id); teamLeaders.set(r.team_id, l) }
+      }
       const scheduleTeams = new Map<string, Set<string>>()
       for (const r of (stRes.data ?? []) as { schedule_id: string; team_id: string }[]) { const s = scheduleTeams.get(r.schedule_id) ?? new Set<string>(); s.add(r.team_id); scheduleTeams.set(r.schedule_id, s) }
       const attBySvc = new Map<string, Set<string>>()
@@ -63,7 +70,7 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
         .filter((s) => s.starts_at)
         .map((s) => ({ id: s.service_id, at: new Date(s.starts_at as string), scheduleId: s.schedule_id }))
         .sort((a, b) => a.at.getTime() - b.at.getTime())
-      setRaw({ teams: (teamRes.data ?? []) as { id: string; name: string }[], teamMembers, scheduleTeams, svcs, attBySvc, total })
+      setRaw({ teams: (teamRes.data ?? []) as { id: string; name: string }[], teamMembers, teamLeaders, scheduleTeams, svcs, attBySvc, total, ratings: (ratRes.data ?? []) as RatingRow[] })
     })()
     return () => { alive = false }
   }, [churchId])
@@ -73,17 +80,28 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
   const teamsOf = (s: Svc) => (raw && s.scheduleId ? (raw.scheduleTeams.get(s.scheduleId) ?? EMPTY) : EMPTY)
   const count = (set: Set<string> | undefined, members: Set<string>) => { if (!set) return 0; let c = 0; for (const m of members) if (set.has(m)) c++; return c }
 
+  // Valoración DEL EQUIPO: cómo valoran sus integrantes a su(s) líder(es) de equipo
+  // (ratings de leader ∈ líderes del equipo, hechos por miembros del equipo).
+  const teamRating = (g: { id: string; members: Set<string> }): RatingAgg => {
+    if (!raw) return aggregate([])
+    const cut = cutoff(range).getTime()
+    const leaders = raw.teamLeaders?.get(g.id) ?? EMPTY
+    const rs = raw.ratings.filter((r) => leaders.has(r.leader_id) && g.members.has(r.member_id) && new Date(r.week + 'T00:00').getTime() >= cut)
+    return aggregate(rs)
+  }
+
   const ranking = useMemo(() => {
     if (!raw) return []
-    if (!svcsInRange.length) return groups.map((g) => ({ ...g, rate: 0, avgPresent: 0, cumpl: null as number | null, nResp: 0 }))
+    if (!svcsInRange.length) return groups.map((g) => ({ ...g, rate: 0, avgPresent: 0, cumpl: null as number | null, nResp: 0, rating: teamRating(g) }))
     return groups.map((g) => {
       const pres = svcsInRange.map((s) => count(raw.attBySvc.get(s.id), g.members))
       const rates = pres.map((c) => c / g.size)
       const resp = svcsInRange.filter((s) => teamsOf(s).has(g.id))
       const cumpl = resp.length ? Math.round((resp.reduce((a, s) => a + count(raw.attBySvc.get(s.id), g.members) / g.size, 0) / resp.length) * 100) : null
-      return { ...g, rate: Math.round((rates.reduce((a, x) => a + x, 0) / rates.length) * 100), avgPresent: Math.round((pres.reduce((a, x) => a + x, 0) / pres.length) * 10) / 10, cumpl, nResp: resp.length }
+      return { ...g, rate: Math.round((rates.reduce((a, x) => a + x, 0) / rates.length) * 100), avgPresent: Math.round((pres.reduce((a, x) => a + x, 0) / pres.length) * 10) / 10, cumpl, nResp: resp.length, rating: teamRating(g) }
     }).sort((a, b) => b.rate - a.rate)
-  }, [groups, svcsInRange, raw])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, svcsInRange, raw, range])
 
   useEffect(() => { if (ranking.length && (!sel || !ranking.find((g) => g.id === sel))) setSel(ranking[0].id) }, [ranking, sel])
   const selGrp = ranking.find((g) => g.id === sel) ?? null
@@ -124,7 +142,7 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
           )}
           <div className="grid gap-3 lg:grid-cols-5">
             <div className="rounded-2xl bg-white p-4 ring-1 ring-black/5 lg:col-span-2">
-              <p className="mb-3 text-sm font-medium text-charcoal">Participación (presentes ÷ integrantes)</p>
+              <p className="mb-3 text-sm font-medium text-charcoal">Participación <span className="font-normal text-graysage/70">· ★ = valoración del equipo</span></p>
               <div className="space-y-2">
                 {ranking.map((g) => (
                   <button key={g.id} onClick={() => pick(g.id)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${sel === g.id ? 'bg-sage-light/60' : 'hover:bg-cream'}`}>
@@ -135,6 +153,7 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
                       <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${(g.rate / maxRate) * 100}%`, backgroundColor: GREEN }} />
                     </span>
                     <span className="w-9 text-right font-semibold tabular-nums text-charcoal">{g.rate}%</span>
+                    <span className="w-9 shrink-0 text-right tabular-nums" style={{ color: g.rating.raters ? ratingColor(g.rating.overall) : '#C7C9CD' }} title={g.rating.raters ? `Valoración del liderazgo: ${g.rating.overall}/5 · ${g.rating.raters}` : 'Sin valoración todavía'}>{g.rating.raters ? `${g.rating.overall}★` : '·'}</span>
                   </button>
                 ))}
               </div>
@@ -156,7 +175,13 @@ export default function TeamStats({ churchId, onSelect }: { churchId: string; on
                   {selGrp.cumpl != null
                     ? <span className="rounded-full bg-sage-light px-2.5 py-1 font-medium text-sage-dark" title="Presencia del equipo en los servicios donde sirve">Cumplimiento {selGrp.cumpl}% · sirve en {selGrp.nResp}</span>
                     : <span className="rounded-full bg-cream px-2.5 py-1 text-graysage/70">Sin servicios asignados</span>}
+                  {selGrp.rating.raters > 0 && (
+                    <span className="rounded-full px-2.5 py-1 font-medium" style={{ backgroundColor: ratingColor(selGrp.rating.overall) + '22', color: ratingColor(selGrp.rating.overall) }} title="Cómo valoran los integrantes a su liderazgo">★ {selGrp.rating.overall}/5 · {selGrp.rating.raters} {selGrp.rating.raters === 1 ? 'voto' : 'votos'}</span>
+                  )}
                 </div>
+                {selGrp.rating.raters > 0 && (
+                  <p className="mt-1 text-[0.7rem] text-graysage/70">Valoración del liderazgo por el equipo — Cuidado {selGrp.rating.cuidado ?? '·'} · Crecimiento {selGrp.rating.crecimiento ?? '·'}</p>
+                )}
                 <p className="mt-4 mb-1 text-xs font-medium text-graysage">Participación por {range.unit === 'sem' ? 'semana' : range.unit === 'mes' ? 'mes' : 'año'}</p>
                 <LineTrend points={trend} />
               </div>
