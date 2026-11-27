@@ -27,8 +27,8 @@ function LineTrend({ points }: { points: { label: string; value: number }[] }) {
         <defs><linearGradient id="teamFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={GREEN} stopOpacity={0.22} /><stop offset="100%" stopColor={GREEN} stopOpacity={0} /></linearGradient></defs>
         <CartesianGrid strokeOpacity={0.06} vertical={false} />
         <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} minTickGap={14} />
-        <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={34} domain={[0, 100]} unit="%" />
-        <Tooltip formatter={(v: number) => [`${v}%`, 'Participación']} />
+        <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={46} domain={[0, 100]} unit="%" label={{ value: '% del equipo presente', angle: -90, position: 'insideLeft', offset: 12, style: { fontSize: 9, fill: '#9A9C97', textAnchor: 'middle' } }} />
+        <Tooltip formatter={(v: number) => [`${v}%`, 'Participación']} labelFormatter={(l) => `Semana de ${l}`} />
         <Area type="monotone" dataKey="value" stroke={GREEN} strokeWidth={2.5} fill="url(#teamFill)" dot={{ r: 3 }} />
       </AreaChart>
     </ResponsiveContainer>

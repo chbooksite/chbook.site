@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Link, Navigate } from 'react-router-dom'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../lib/auth-context'
 import { supabase } from '../lib/supabase'
 import AppHeader from '../components/AppHeader'
@@ -113,6 +113,7 @@ export default function Members() {
   const [roles, setRoles] = useState<Catalog[]>([])
   const [teams, setTeams] = useState<Catalog[]>([])
   const [members, setMembers] = useState<MemberRow[]>([])
+  const [attMap, setAttMap] = useState<Map<string, string | null>>(new Map())
   const [rules, setRules] = useState<ChurchRules>(DEFAULT_RULES)
   const [ageRanges, setAgeRanges] = useState<AgeRangeDef[]>(DEFAULT_AGE_RANGES)
   const [loading, setLoading] = useState(true)
@@ -124,6 +125,8 @@ export default function Members() {
   const [fStatuses, setFStatuses] = useState<string[]>([])
   const [fBaptized, setFBaptized] = useState<string[]>([])
   const [fAges, setFAges] = useState<string[]>([])
+  const [fAttendance, setFAttendance] = useState<string[]>([])
+  const [searchParams] = useSearchParams()
   const [sortBy, setSortBy] = useState('name')
   const [expandedDeps, setExpandedDeps] = useState<Set<string>>(new Set())
   const toggleArr = (arr: string[], setArr: (v: string[]) => void, v: string) =>
@@ -151,7 +154,7 @@ export default function Members() {
   const load = useCallback(async () => {
     if (!churchId) return
     setLoading(true)
-    const [rolesRes, teamsRes, membersRes, churchRes] = await Promise.all([
+    const [rolesRes, teamsRes, membersRes, churchRes, attRes] = await Promise.all([
       supabase.from('roles').select('id, key, name, requires').order('name'),
       supabase.from('teams').select('id, key, name, requires').order('name'),
       supabase
@@ -159,7 +162,9 @@ export default function Members() {
         .select('id, full_name, status, email, phone, is_baptized, birth_date, age_group, guardian_id, created_at, member_roles(role_id), member_teams(team_id, is_leader)')
         .order('full_name'),
       supabase.from('churches').select('settings').eq('id', churchId).maybeSingle(),
+      supabase.from('member_attendance').select('member_id, last_attended'),
     ])
+    setAttMap(new Map(((attRes.data ?? []) as { member_id: string; last_attended: string | null }[]).map((r) => [r.member_id, r.last_attended])))
     const mapCat = (d: unknown[] | null): Catalog[] =>
       (d ?? []).map((x) => {
         const c = x as { id: string; key: string; name: string; requires: unknown }
@@ -195,6 +200,11 @@ export default function Members() {
   useEffect(() => {
     load()
   }, [load])
+
+  // Enlace "Ver miembros" desde Salud: ?asistencia=baja → sin asistir + sin registro.
+  useEffect(() => {
+    if (searchParams.get('asistencia') === 'baja') setFAttendance(['sin60', 'never'])
+  }, [searchParams])
 
   if (membershipLoading) {
     return (
@@ -405,11 +415,18 @@ export default function Members() {
     return r ? r.start : 999
   }
 
+  const attCat = (id: string): 'activo' | 'sin60' | 'never' => {
+    const la = attMap.get(id)
+    if (!la) return 'never'
+    return (Date.now() - new Date(la).getTime()) / 86400000 <= 60 ? 'activo' : 'sin60'
+  }
+
   const filtered = members.filter((m) => {
     if (search) {
       const q = norm(search)
       if (!norm(m.full_name).includes(q) && !(m.email && norm(m.email).includes(q))) return false
     }
+    if (fAttendance.length && !fAttendance.includes(attCat(m.id))) return false
     if (fStatuses.length) {
       if (!fStatuses.includes(m.status ?? 'active')) return false
     } else if (m.status === 'archived') {
@@ -759,6 +776,16 @@ export default function Members() {
               ]}
               selected={fBaptized}
               onToggle={(v) => toggleArr(fBaptized, setFBaptized, v)}
+            />
+            <FilterRow
+              label="Asistencia"
+              options={[
+                { value: 'activo', label: 'Activos (≤60 d)' },
+                { value: 'sin60', label: 'Sin asistir (+60 d)' },
+                { value: 'never', label: 'Sin registro' },
+              ]}
+              selected={fAttendance}
+              onToggle={(v) => toggleArr(fAttendance, setFAttendance, v)}
             />
           </div>
         )}

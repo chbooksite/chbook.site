@@ -39,7 +39,7 @@ const MODE_LABEL: Record<string, string> = {
 export default function Dashboard() {
   const { membership, membershipLoading } = useAuth()
   const [church, setChurch] = useState<{ name: string; code: string } | null>(null)
-  const [avgAttendance, setAvgAttendance] = useState(0)
+  const [memberStats, setMemberStats] = useState<{ total: number; newLast30: number }>({ total: 0, newLast30: 0 })
   const [active, setActive] = useState('iglesia')
   const [overlay, setOverlay] = useState<MapMode | null>(null) // tarjeta seleccionada que controla el mapa
   const [mapOcc, setMapOcc] = useState<string | null>(null) // actividad elegida → asistencia en el mapa
@@ -51,7 +51,12 @@ export default function Dashboard() {
     if (!membership) return
     const id = membership.churchId
     supabase.from('churches').select('name, code').eq('id', id).maybeSingle().then(({ data }) => setChurch(data as { name: string; code: string } | null))
-    supabase.from('church_dashboard').select('avg_attendance').eq('church_id', id).maybeSingle().then(({ data }) => setAvgAttendance((data as { avg_attendance?: number } | null)?.avg_attendance ?? 0))
+    supabase.from('members').select('status, created_at').then(({ data }) => {
+      const list = ((data ?? []) as { status: string; created_at: string | null }[]).filter((m) => m.status !== 'archived' && m.status !== 'cambio_membresia')
+      const cut = Date.now() - 30 * 86400000
+      const newLast30 = list.filter((m) => m.created_at && new Date(m.created_at).getTime() >= cut).length
+      setMemberStats({ total: list.length, newLast30 })
+    })
   }, [membership])
 
   // Scroll-spy.
@@ -123,7 +128,7 @@ export default function Dashboard() {
           <div className="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,1fr)_334px]">
             <div className="min-w-0 space-y-14">
               <section id="iglesia" className="scroll-mt-20"><ChurchHealth churchId={membership.churchId} /></section>
-              <section id="miembros" className="scroll-mt-20"><MembersOverview churchId={membership.churchId} avgAttendance={avgAttendance} onMapView={(m) => setOverlay(m)} /></section>
+              <section id="miembros" className="scroll-mt-20"><MembersOverview churchId={membership.churchId} onMapView={(m) => setOverlay(m)} /></section>
               <section id="actividades" className="scroll-mt-20"><ActivityMetrics churchId={membership.churchId} onOccurrence={setMapOcc} /></section>
               <section id="equipos" className="scroll-mt-20"><TeamStats churchId={membership.churchId} onSelect={setHighlight} /></section>
               <section id="lideres" className="scroll-mt-20"><LeaderStats churchId={membership.churchId} onSelect={setHighlight} /></section>
@@ -134,8 +139,17 @@ export default function Dashboard() {
               <div className="pt-6 text-center">
                 <p className="text-xs font-semibold uppercase tracking-wider text-sage-dark">Panel del pastor</p>
                 <h1 className="mt-0.5 font-serif text-2xl font-semibold text-charcoal">{church?.name ?? 'Tu congregación'}</h1>
-                <p className="mt-1 text-sm font-medium text-sage-dark">{MODE_LABEL[mapMode] ?? ''}</p>
-                {church?.code && <p className="mt-1 font-mono text-xs text-graysage/70">{church.code}</p>}
+                {church?.code && <p className="mt-0.5 font-mono text-xs text-graysage/70">{church.code}</p>}
+                <div className="mt-3 flex items-baseline justify-center gap-2">
+                  <span className="font-serif text-5xl font-semibold tabular-nums text-sage-dark">{memberStats.total}</span>
+                  <div className="text-left">
+                    <p className="text-sm font-medium text-charcoal leading-tight">miembros</p>
+                    {memberStats.newLast30 > 0
+                      ? <p className="text-xs font-medium text-sage-dark leading-tight">▲ {memberStats.newLast30} este mes</p>
+                      : <p className="text-xs text-graysage/60 leading-tight">sin altas este mes</p>}
+                  </div>
+                </div>
+                <p className="mt-3 text-sm font-medium text-sage-dark">{MODE_LABEL[mapMode] ?? ''}</p>
               </div>
               <div className="flex flex-1 items-center">
                 <ChurchMap churchId={membership.churchId} mode={mapMode} occId={mapOcc} highlight={highlight} />

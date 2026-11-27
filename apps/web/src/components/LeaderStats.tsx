@@ -117,8 +117,8 @@ function DetailTrend({ points }: { points: { label: string; asignada: number | n
       <LineChart data={points} margin={{ left: -18, right: 8, top: 6, bottom: 0 }}>
         <CartesianGrid strokeOpacity={0.06} vertical={false} />
         <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} minTickGap={14} />
-        <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={34} domain={[0, 100]} unit="%" />
-        <Tooltip formatter={(v, n) => [v == null ? '—' : `${v}%`, n === 'asignada' ? 'El líder · cuando le toca' : 'Su gente · participación']} />
+        <YAxis tick={{ fontSize: 10, fill: '#7E807B' }} axisLine={false} tickLine={false} width={44} domain={[0, 100]} unit="%" label={{ value: '% asistencia', angle: -90, position: 'insideLeft', offset: 12, style: { fontSize: 9, fill: '#9A9C97', textAnchor: 'middle' } }} />
+        <Tooltip formatter={(v, n) => [v == null ? '—' : `${v}%`, n === 'asignada' ? 'El líder · cuando le toca' : 'Su gente · participación']} labelFormatter={(l) => `Semana de ${l}`} />
         <Line type="monotone" dataKey="asignada" stroke="#5CA27B" strokeWidth={2.5} dot={{ r: 3 }} connectNulls name="asignada" />
         <Line type="monotone" dataKey="area" stroke="#B9A36B" strokeWidth={2.5} strokeDasharray="4 3" dot={{ r: 3 }} connectNulls name="area" />
       </LineChart>

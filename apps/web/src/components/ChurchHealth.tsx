@@ -54,6 +54,13 @@ export default function ChurchHealth({ churchId }: { churchId: string }) {
   const delta = cur && prev ? cur.rate - prev.rate : null
   const P = PERIOD[range.unit]
 
+  // Asistencia promedio POR SERVICIO en el rango (personas por reunión).
+  const cut = cutoff(range)
+  const perSvc = new Map<string, number>()
+  for (const a of raw.att) { const d = raw.svcDate.get(a.service_id); if (!d || d < cut) continue; perSvc.set(a.service_id, (perSvc.get(a.service_id) ?? 0) + 1) }
+  let svcSum = 0; for (const v of perSvc.values()) svcSum += v
+  const avgAtt = perSvc.size ? Math.round((svcSum / perSvc.size) * 10) / 10 : null
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3 pt-1">
@@ -76,6 +83,12 @@ export default function ChurchHealth({ churchId }: { churchId: string }) {
                 {cur.participants} de {raw.total} miembros
                 {delta != null && <> · {delta >= 0 ? '▲' : '▼'} {Math.abs(delta)} pts vs {P.prev}</>}
               </p>
+              {avgAtt != null && (
+                <div className="mt-3 border-t border-white/20 pt-3">
+                  <p className="font-serif text-3xl font-semibold tabular-nums">{avgAtt}</p>
+                  <p className="text-xs text-white/80">asistencia promedio por reunión</p>
+                </div>
+              )}
             </div>
             <div className="rounded-2xl bg-white p-4 ring-1 ring-black/5 lg:col-span-2">
               <p className="mb-2 text-sm font-medium text-charcoal">Participación por {range.unit === 'sem' ? 'semana' : range.unit === 'mes' ? 'mes' : 'año'}</p>
@@ -84,8 +97,8 @@ export default function ChurchHealth({ churchId }: { churchId: string }) {
                   <defs><linearGradient id="healthFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={GREEN} stopOpacity={0.25} /><stop offset="100%" stopColor={GREEN} stopOpacity={0} /></linearGradient></defs>
                   <CartesianGrid strokeOpacity={0.06} vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#7E807B' }} axisLine={false} tickLine={false} minTickGap={16} />
-                  <YAxis tick={{ fontSize: 11, fill: '#7E807B' }} axisLine={false} tickLine={false} width={38} domain={[0, 100]} unit="%" />
-                  <Tooltip formatter={(v: number) => [`${v}%`, 'Participación']} />
+                  <YAxis tick={{ fontSize: 11, fill: '#7E807B' }} axisLine={false} tickLine={false} width={48} domain={[0, 100]} unit="%" label={{ value: '% que asistió', angle: -90, position: 'insideLeft', offset: 14, style: { fontSize: 10, fill: '#9A9C97', textAnchor: 'middle' } }} />
+                  <Tooltip formatter={(v: number) => [`${v}%`, 'Participación']} labelFormatter={(l) => `${range.unit === 'sem' ? 'Semana' : range.unit === 'mes' ? 'Mes' : 'Año'} de ${l}`} />
                   <Area type="monotone" dataKey="rate" stroke={GREEN} strokeWidth={2.5} fill="url(#healthFill)" dot={{ r: 3 }} />
                 </AreaChart>
               </ResponsiveContainer>
@@ -93,7 +106,7 @@ export default function ChurchHealth({ churchId }: { churchId: string }) {
           </div>
 
           {delta != null && (
-            <Insight tone={delta >= 0 ? 'good' : 'warn'} action={delta < 0 ? { label: 'Ver miembros', to: '/miembros' } : undefined}>
+            <Insight tone={delta >= 0 ? 'good' : 'warn'} action={delta < 0 ? { label: 'Ver miembros', to: '/miembros?asistencia=baja' } : undefined}>
               La participación {delta >= 0 ? 'subió' : 'bajó'} {Math.abs(delta)} puntos respecto al {P.prev} ({cur.rate}% vs {prev!.rate}%).
             </Insight>
           )}
